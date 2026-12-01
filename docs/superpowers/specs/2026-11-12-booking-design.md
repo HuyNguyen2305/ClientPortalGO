@@ -1,6 +1,7 @@
 # Client Portal backend, slice 2: online booking
 
-Date: 2026-11-12. Status: design approved section by section; awaiting review of this written spec.
+Date: 2026-11-12. Status: implemented; updated 2026-12-01 for service templates, recurring series,
+work-order storage and payment methods.
 Builds on slice 1: `docs/superpowers/specs/2026-11-11-billing-documents-design.md`.
 
 ## Purpose
@@ -8,7 +9,8 @@ Builds on slice 1: `docs/superpowers/specs/2026-11-11-billing-documents-design.m
 A customer books a visit in three steps: pick a service, pick a day (seven at a time from
 tomorrow, paged with Before and After), pick a time (15-minute slots). Admins define the
 services. Confirming a booking creates an open estimate, so the slice 1 flow takes over from
-there: accept, convert to invoice, pay.
+there: accept, convert to invoice, pay. A customer can also book a recurring series of a repeating
+service; its jobs are placed one at a time as they fall due (see Recurring series).
 
 ## Decisions
 
@@ -16,7 +18,9 @@ there: accept, convert to invoice, pay.
 - **One visit at a time:** a slot is offered only if it overlaps no other live booking,
   counting the service's duration.
 - **Opening hours come from config:** the same every day, in one company timezone.
-- A service has a **name, a duration and a price**, and admins create it.
+- A service is a **template**: name, duration, price (the sum of its line items when it has any),
+  color, a status (`active`, `archived`, `deleted`), a repeat rule and `set_confirmed`. Admins manage it.
+- A customer may hold at most `BOOKING_MAX_LIVE` upcoming live single bookings.
 - Clients send and receive **business-local** dates and times (`"2026-11-12"`, `"07:00"`); the
   server does all timezone conversion.
 - Admin endpoints need the `X-Admin-Key` header (one shared static key). It and the
@@ -25,7 +29,7 @@ there: accept, convert to invoice, pay.
 
 ## 1. Data model
 
-### `services` (migration 000006)
+### `services` (migration 000006, extended by 000013)
 
 | Column | Type | Notes |
 |---|---|---|
@@ -34,6 +38,20 @@ there: accept, convert to invoice, pay.
 | `duration_minutes` | `INT NOT NULL` | CHECK between 15 and 480 and a multiple of 15 |
 | `price_cents` | `BIGINT NOT NULL` | CHECK >= 0 |
 | `created_at`, `updated_at` | `TIMESTAMPTZ NOT NULL` | default `now()` |
+| `color` | `TEXT` | `#RRGGBB` or null (000013) |
+| `status` | `TEXT NOT NULL` | `active` (default), `archived`, `deleted` |
+| `repeat_unit`, `repeat_every`, `repeat_by` | `TEXT`, `INT`, `TEXT` | repeat rule: unit `off` (default), `daily`, `weekly`, `monthly`, `yearly`; every >= 1; `by` (`weekday` or `monthday`) only for monthly |
+| `ends_kind`, `ends_after`, `ends_on` | `TEXT`, `INT`, `DATE` | `never` (default), `after` N jobs, or `on_date` |
+| `set_confirmed` | `BOOLEAN NOT NULL` | default true |
+
+`service_items` (000013): `service_id` FK (cascade), `position`, `name`, `description`, `quantity` > 0,
+`unit_price_cents` >= 0. The template's items are copied onto each job's estimate.
+
+### `booking_series` (000013, 000016)
+
+One customer's recurring booking of a template: `customer_id`, `location_id`, `service_id`,
+`first_starts_at`, `generated_through DATE NOT NULL` (the last date already placed or skipped),
+`ended_at TIMESTAMPTZ` (set when the series ends). Partial index on `generated_through` for running series.
 
 ### `bookings` (migration 000007)
 
@@ -46,7 +64,11 @@ there: accept, convert to invoice, pay.
 | `estimate_id` | `BIGINT NOT NULL` FK → `billing_documents`, unique | the estimate this booking created |
 | `starts_at`, `ends_at` | `TIMESTAMPTZ NOT NULL` | CHECK `ends_at > starts_at`; the end is fixed at booking time, so editing a service never moves existing visits |
 | `cancelled_at` | `TIMESTAMPTZ` | set when cancelled; frees the slot |
+| `series_id` | `BIGINT` FK → `booking_series` | null for a single booking; indexed (000013) |
 | `created_at`, `updated_at` | `TIMESTAMPTZ NOT NULL` | default `now()` |
+
+Migration 000015 moved the work-order state (`status`, `started_at`, `completed_at`, `notes`) off
+`bookings` into `work_orders`; see Work orders.
 
 Constraint `bookings_no_overlap`:
 `EXCLUDE USING gist (tstzrange(starts_at, ends_at) WITH &&) WHERE (cancelled_at IS NULL)`.
@@ -64,6 +86,8 @@ Config (all optional, with defaults):
 | `BOOKING_CLOSE` | `17:00` | every visit must end by this time |
 | `BOOKING_STEP_MINUTES` | `15` | slot grid |
 | `BOOKING_HORIZON_DAYS` | `90` | the last bookable date is today + this many days |
+| `BOOKING_MAX_LIVE` | `3` | upcoming live single bookings one customer may hold |
+| `JOB_LEAD_HOURS` | `24` | how long before its start a series job is placed |
 
 - **Bookable dates:** from tomorrow through today + horizon, with "today" taken in
   `BUSINESS_TZ`.
@@ -83,6 +107,17 @@ Config (all optional, with defaults):
   `POST /bookings/:id/cancel` cancels the booking and declines its estimate while the estimate
   is open or accepted and not yet converted. There is no rescheduling (cancel and book again).
 
+### Recurring series
+
+- `POST /booking-series` (same body as `POST /bookings`) records a series of a service that repeats
+  and returns 201 `{"id": 5}`. It creates no job. 400 if the service does not repeat or its rule ends
+  before the chosen date; 409 if the customer already has a running series of that service.
+- A ticker (`BookingService.GenerateDue`) places each job as it comes within `JOB_LEAD_HOURS`: an
+  estimate, a booking and its work order, the same as a single booking, then moves
+  `generated_through`. A date whose slot is taken, or already past, is skipped and logged.
+- A series ends on `DELETE /booking-series/:id` (204), when its template is deleted, or when its
+  rule runs out. Jobs already placed stay; cancel them one by one.
+
 ## 3. API
 
 All routes under `/api/v1`, with slice 1's conventions for JSON, error bodies, `{"data": [...]}`
@@ -96,9 +131,13 @@ lists and status codes.
 | `GET /services/:id` | one service |
 | `POST /services` | admin: create |
 | `PUT /services/:id` | admin: replace name, duration, price |
+| `GET /admin/services` | admin: all services, archived and deleted included |
+| `POST /services/:id/archive`, `POST /services/:id/restore` | admin: change the status |
 | `DELETE /services/:id` | admin: delete; 409 if bookings use it |
 
-Body: `{"name": "Bi-Monthly Service", "duration_minutes": 30, "price_cents": 6500}`. The name is
+Body: `{"name": "Bi-Monthly Service", "duration_minutes": 30, "price_cents": 6500}`, plus optional
+`color`, `set_confirmed`, `items` (up to 100; when given, `price_cents` is ignored) and
+`repeat` (`unit`, `every`, `by`, `ends`, `ends_after`, `ends_on`). The name is
 required (trimmed, at most 200 characters); the duration is a multiple of 15 between 15 and 480;
 the price is from 0 to 10,000,000,000. Response: the same fields plus `id`.
 
@@ -126,6 +165,7 @@ the price is from 0 to 10,000,000,000. Response: the same fields plus `id`.
 | `GET /bookings` | the customer's live bookings that have not ended, soonest first; not paginated |
 | `GET /bookings/:id` | one of the customer's bookings, cancelled or not |
 | `POST /bookings/:id/cancel` | cancel a live booking and decline its estimate; 409 once it became an invoice |
+| `POST /booking-series`, `DELETE /booking-series/:id` | start or end a recurring series (see above) |
 
 Request: `{"service_id": 1, "location_id": 3, "date": "2026-11-13", "time": "07:00"}`.
 
@@ -150,7 +190,7 @@ booked.
 |---|---|
 | 400 | bad date or time format; off the grid; outside opening hours or past closing; a date outside the bookable range |
 | 404 | the service is missing; the location is missing or another customer's; the booking is another customer's |
-| 409 | the slot was taken meanwhile |
+| 409 | the slot was taken meanwhile; the customer is at `BOOKING_MAX_LIVE` |
 
 Existing endpoint change: `POST /estimates/:id/decline` also cancels the linked booking.
 
@@ -171,6 +211,8 @@ internal/service/booking.go           BookingService: Days, Slots, Book, List, G
 internal/service/billing_document.go  Transition: declining an estimate cancels its booking
 internal/dto/service.go, internal/dto/booking.go
 internal/handler/service.go, internal/handler/booking.go, router.go
+migrations/000013..000017             templates and items, work orders, lazy series jobs, payment method
+cmd/api/main.go                       the ticker that calls GenerateDue
 internal/app/app.go                   app.New(pool, cfg, log)
 ```
 
@@ -202,6 +244,8 @@ internal/app/app.go                   app.New(pool, cfg, log)
   - 400 cases;
   - another customer's location is 404;
   - day paging edges.
+- **Series and work orders:** `tests/unit/service/series_test.go`, `work_order_test.go`,
+  `tests/integration/bookings/series_test.go`, `tests/integration/migrations/integrity_test.go`.
 - Done means `task test`, `task test:integration` and `task check` pass.
 
 ## Work orders
@@ -219,10 +263,19 @@ header; customers read it as `work_order` in the booking responses.
 
 404 for a missing booking; 409 when the booking is cancelled or not in the status the step needs.
 
+Completing the job of a recurring series also bills it: the estimate is accepted and turned into a
+draft invoice, unless the customer already converted or declined it.
+
 `GET /work-orders?status=&service_id=&limit=&cursor=` (customer) lists the customer's own work
 orders, newest first, past and cancelled ones included. Each item is the booking response with
 its `work_order` (`id`, `status`, times, `notes`). `status` is one of `scheduled`, `in_progress`,
 `completed`, `cancelled`; `next_cursor` continues the list, as in `GET /customers`.
+
+## Payment methods
+
+Migration 000017 adds `payments.method` (`cash`, `check`, `card`, `other`; default `other`) and, for
+cards, `card_brand` and `card_last4`, for reports. `POST /invoices/:id/payments` accepts
+`cash`, `check` or `other`; a card payment goes through `POST /invoices/:id/pay`, which knows the card.
 
 ## Out of scope
 
