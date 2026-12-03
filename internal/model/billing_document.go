@@ -55,6 +55,11 @@ func CanTransition(pt ParentType, from, to Status) bool {
 	return slices.Contains(transitions[pt][from], to)
 }
 
+// EstimateLive reports whether an estimate can still be cancelled or billed: it is not declined.
+func EstimateLive(s Status) bool {
+	return s == StatusDraft || s == StatusOpen || s == StatusAccepted
+}
+
 // ValidStatus reports whether s is a status that documents of type pt can have.
 func ValidStatus(pt ParentType, s Status) bool {
 	_, ok := transitions[pt][s]

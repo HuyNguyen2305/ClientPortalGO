@@ -421,20 +421,29 @@ func (_c *MockBillingDocumentRepository_BusyIntervals_Call) RunAndReturn(run fun
 }
 
 // CancelBookingForEstimate provides a mock function for the type MockBillingDocumentRepository
-func (_mock *MockBillingDocumentRepository) CancelBookingForEstimate(ctx context.Context, estimateID int64) error {
+func (_mock *MockBillingDocumentRepository) CancelBookingForEstimate(ctx context.Context, estimateID int64) (bool, error) {
 	ret := _mock.Called(ctx, estimateID)
 
 	if len(ret) == 0 {
 		panic("no return value specified for CancelBookingForEstimate")
 	}
 
-	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) error); ok {
+	var r0 bool
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) (bool, error)); ok {
+		return returnFunc(ctx, estimateID)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) bool); ok {
 		r0 = returnFunc(ctx, estimateID)
 	} else {
-		r0 = ret.Error(0)
+		r0 = ret.Get(0).(bool)
 	}
-	return r0
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64) error); ok {
+		r1 = returnFunc(ctx, estimateID)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
 }
 
 // MockBillingDocumentRepository_CancelBookingForEstimate_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CancelBookingForEstimate'
@@ -467,12 +476,150 @@ func (_c *MockBillingDocumentRepository_CancelBookingForEstimate_Call) Run(run f
 	return _c
 }
 
-func (_c *MockBillingDocumentRepository_CancelBookingForEstimate_Call) Return(err error) *MockBillingDocumentRepository_CancelBookingForEstimate_Call {
-	_c.Call.Return(err)
+func (_c *MockBillingDocumentRepository_CancelBookingForEstimate_Call) Return(b bool, err error) *MockBillingDocumentRepository_CancelBookingForEstimate_Call {
+	_c.Call.Return(b, err)
 	return _c
 }
 
-func (_c *MockBillingDocumentRepository_CancelBookingForEstimate_Call) RunAndReturn(run func(ctx context.Context, estimateID int64) error) *MockBillingDocumentRepository_CancelBookingForEstimate_Call {
+func (_c *MockBillingDocumentRepository_CancelBookingForEstimate_Call) RunAndReturn(run func(ctx context.Context, estimateID int64) (bool, error)) *MockBillingDocumentRepository_CancelBookingForEstimate_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// CountLiveSeries provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) CountLiveSeries(ctx context.Context, customerID int64) (int, error) {
+	ret := _mock.Called(ctx, customerID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CountLiveSeries")
+	}
+
+	var r0 int
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) (int, error)); ok {
+		return returnFunc(ctx, customerID)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) int); ok {
+		r0 = returnFunc(ctx, customerID)
+	} else {
+		r0 = ret.Get(0).(int)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64) error); ok {
+		r1 = returnFunc(ctx, customerID)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockBillingDocumentRepository_CountLiveSeries_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CountLiveSeries'
+type MockBillingDocumentRepository_CountLiveSeries_Call struct {
+	*mock.Call
+}
+
+// CountLiveSeries is a helper method to define mock.On call
+//   - ctx context.Context
+//   - customerID int64
+func (_e *MockBillingDocumentRepository_Expecter) CountLiveSeries(ctx any, customerID any) *MockBillingDocumentRepository_CountLiveSeries_Call {
+	return &MockBillingDocumentRepository_CountLiveSeries_Call{Call: _e.mock.On("CountLiveSeries", ctx, customerID)}
+}
+
+func (_c *MockBillingDocumentRepository_CountLiveSeries_Call) Run(run func(ctx context.Context, customerID int64)) *MockBillingDocumentRepository_CountLiveSeries_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_CountLiveSeries_Call) Return(n int, err error) *MockBillingDocumentRepository_CountLiveSeries_Call {
+	_c.Call.Return(n, err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_CountLiveSeries_Call) RunAndReturn(run func(ctx context.Context, customerID int64) (int, error)) *MockBillingDocumentRepository_CountLiveSeries_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// CountUpcomingSingles provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) CountUpcomingSingles(ctx context.Context, customerID int64, now time.Time) (int, error) {
+	ret := _mock.Called(ctx, customerID, now)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CountUpcomingSingles")
+	}
+
+	var r0 int
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, time.Time) (int, error)); ok {
+		return returnFunc(ctx, customerID, now)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, time.Time) int); ok {
+		r0 = returnFunc(ctx, customerID, now)
+	} else {
+		r0 = ret.Get(0).(int)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, time.Time) error); ok {
+		r1 = returnFunc(ctx, customerID, now)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockBillingDocumentRepository_CountUpcomingSingles_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CountUpcomingSingles'
+type MockBillingDocumentRepository_CountUpcomingSingles_Call struct {
+	*mock.Call
+}
+
+// CountUpcomingSingles is a helper method to define mock.On call
+//   - ctx context.Context
+//   - customerID int64
+//   - now time.Time
+func (_e *MockBillingDocumentRepository_Expecter) CountUpcomingSingles(ctx any, customerID any, now any) *MockBillingDocumentRepository_CountUpcomingSingles_Call {
+	return &MockBillingDocumentRepository_CountUpcomingSingles_Call{Call: _e.mock.On("CountUpcomingSingles", ctx, customerID, now)}
+}
+
+func (_c *MockBillingDocumentRepository_CountUpcomingSingles_Call) Run(run func(ctx context.Context, customerID int64, now time.Time)) *MockBillingDocumentRepository_CountUpcomingSingles_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 time.Time
+		if args[2] != nil {
+			arg2 = args[2].(time.Time)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_CountUpcomingSingles_Call) Return(n int, err error) *MockBillingDocumentRepository_CountUpcomingSingles_Call {
+	_c.Call.Return(n, err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_CountUpcomingSingles_Call) RunAndReturn(run func(ctx context.Context, customerID int64, now time.Time) (int, error)) *MockBillingDocumentRepository_CountUpcomingSingles_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1667,6 +1814,63 @@ func (_c *MockBillingDocumentRepository_ListWorkOrders_Call) Return(bookings []m
 }
 
 func (_c *MockBillingDocumentRepository_ListWorkOrders_Call) RunAndReturn(run func(ctx context.Context, f model.WorkFilter) ([]model.Booking, error)) *MockBillingDocumentRepository_ListWorkOrders_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// LockCustomer provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) LockCustomer(ctx context.Context, id int64) error {
+	ret := _mock.Called(ctx, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for LockCustomer")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) error); ok {
+		r0 = returnFunc(ctx, id)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockBillingDocumentRepository_LockCustomer_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'LockCustomer'
+type MockBillingDocumentRepository_LockCustomer_Call struct {
+	*mock.Call
+}
+
+// LockCustomer is a helper method to define mock.On call
+//   - ctx context.Context
+//   - id int64
+func (_e *MockBillingDocumentRepository_Expecter) LockCustomer(ctx any, id any) *MockBillingDocumentRepository_LockCustomer_Call {
+	return &MockBillingDocumentRepository_LockCustomer_Call{Call: _e.mock.On("LockCustomer", ctx, id)}
+}
+
+func (_c *MockBillingDocumentRepository_LockCustomer_Call) Run(run func(ctx context.Context, id int64)) *MockBillingDocumentRepository_LockCustomer_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_LockCustomer_Call) Return(err error) *MockBillingDocumentRepository_LockCustomer_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_LockCustomer_Call) RunAndReturn(run func(ctx context.Context, id int64) error) *MockBillingDocumentRepository_LockCustomer_Call {
 	_c.Call.Return(run)
 	return _c
 }

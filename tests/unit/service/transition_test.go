@@ -58,7 +58,7 @@ func TestTransition(t *testing.T) {
 		f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentInvoice, int64(9)).
 			Return(model.BillingDocument{ID: 9, Status: model.StatusDraft, ConvertedFromID: &estimateID}, nil)
 		f.docs.EXPECT().UpdateStatus(mock.Anything, int64(9), model.StatusVoid).Return(nil).Once()
-		f.docs.EXPECT().CancelBookingForEstimate(mock.Anything, estimateID).Return(nil).Once()
+		f.docs.EXPECT().CancelBookingForEstimate(mock.Anything, estimateID).Return(true, nil).Once()
 		f.docs.EXPECT().Get(mock.Anything, custID, model.ParentInvoice, int64(9)).Return(model.BillingDocument{ID: 9}, nil)
 		f.docs.EXPECT().ListItems(mock.Anything, int64(9)).Return(nil, nil)
 		_, err := f.svc.Transition(context.Background(), custID, model.ParentInvoice, 9, model.StatusVoid)

@@ -113,6 +113,44 @@ func (r *BillingDocuments) HasLiveSeries(ctx context.Context, customerID, servic
 	return found, nil
 }
 
+// LockCustomer locks the customer's row until the transaction ends, so two requests of one customer
+// cannot both pass a limit check. NO KEY UPDATE leaves the foreign-key inserts of other transactions alone.
+func (r *BillingDocuments) LockCustomer(ctx context.Context, id int64) error {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var one int
+	if err := r.db.QueryRow(ctx, `SELECT 1 FROM customers WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&one); err != nil {
+		return fmt.Errorf("lock customer %d: %w", id, mapErr(err))
+	}
+	return nil
+}
+
+// CountUpcomingSingles counts the customer's live single bookings (not jobs of a series) that end after now.
+func (r *BillingDocuments) CountUpcomingSingles(ctx context.Context, customerID int64, now time.Time) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var n int
+	if err := r.db.QueryRow(ctx,
+		`SELECT count(*) FROM bookings
+		 WHERE customer_id = $1 AND series_id IS NULL AND cancelled_at IS NULL AND ends_at > $2`,
+		customerID, now).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count upcoming bookings: %w", err)
+	}
+	return n, nil
+}
+
+// CountLiveSeries counts the customer's series that have not ended.
+func (r *BillingDocuments) CountLiveSeries(ctx context.Context, customerID int64) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var n int
+	if err := r.db.QueryRow(ctx,
+		`SELECT count(*) FROM booking_series WHERE customer_id = $1 AND ended_at IS NULL`, customerID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count live series: %w", err)
+	}
+	return n, nil
+}
+
 // EndSeries ends the customer's running series so it places no more jobs; a missing, foreign or
 // already ended series is ErrNotFound.
 func (r *BillingDocuments) EndSeries(ctx context.Context, customerID, id int64) error {
@@ -189,19 +227,21 @@ func (r *BillingDocuments) SeriesJobEstimate(ctx context.Context, bookingID int6
 	return customerID, estimateID, true, nil
 }
 
-// CancelBookingForEstimate cancels the live booking that created the estimate; no booking is fine.
-// A booking whose work has started or finished is left alone, so history is never rewritten as cancelled.
-func (r *BillingDocuments) CancelBookingForEstimate(ctx context.Context, estimateID int64) error {
+// CancelBookingForEstimate cancels the live booking that created the estimate and reports whether it did;
+// no booking is fine. A booking whose work has started or finished is left alone, so history is never
+// rewritten as cancelled.
+func (r *BillingDocuments) CancelBookingForEstimate(ctx context.Context, estimateID int64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
-	if _, err := r.db.Exec(ctx,
+	tag, err := r.db.Exec(ctx,
 		`UPDATE bookings SET cancelled_at = now(), updated_at = now()
 		 WHERE estimate_id = $1 AND cancelled_at IS NULL
 		   AND NOT EXISTS (SELECT 1 FROM work_orders w WHERE w.booking_id = bookings.id AND w.status <> 'scheduled')`,
-		estimateID); err != nil {
-		return fmt.Errorf("cancel booking for estimate %d: %w", estimateID, err)
+		estimateID)
+	if err != nil {
+		return false, fmt.Errorf("cancel booking for estimate %d: %w", estimateID, err)
 	}
-	return nil
+	return tag.RowsAffected() > 0, nil
 }
 
 // HasConvertedInvoice reports whether an invoice was created from the estimate; the unique

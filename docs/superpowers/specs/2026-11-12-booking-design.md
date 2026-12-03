@@ -20,7 +20,7 @@ service; its jobs are placed one at a time as they fall due (see Recurring serie
 - **Opening hours come from config:** the same every day, in one company timezone.
 - A service is a **template**: name, duration, price (the sum of its line items when it has any),
   color, a status (`active`, `archived`, `deleted`), a repeat rule and `set_confirmed`. Admins manage it.
-- A customer may hold at most `BOOKING_MAX_LIVE` upcoming live single bookings.
+- A customer may hold at most `BOOKING_MAX_LIVE` upcoming live single bookings and at most as many running series. The limit is exact under parallel requests: booking locks the customer row first.
 - Clients send and receive **business-local** dates and times (`"2026-11-12"`, `"07:00"`); the
   server does all timezone conversion.
 - Admin endpoints need the `X-Admin-Key` header (one shared static key). It and the
@@ -86,7 +86,7 @@ Config (all optional, with defaults):
 | `BOOKING_CLOSE` | `17:00` | every visit must end by this time |
 | `BOOKING_STEP_MINUTES` | `15` | slot grid |
 | `BOOKING_HORIZON_DAYS` | `90` | the last bookable date is today + this many days |
-| `BOOKING_MAX_LIVE` | `3` | upcoming live single bookings one customer may hold |
+| `BOOKING_MAX_LIVE` | `3` | upcoming live single bookings, and running series, one customer may hold |
 | `JOB_LEAD_HOURS` | `24` | how long before its start a series job is placed |
 
 - **Bookable dates:** from tomorrow through today + horizon, with "today" taken in
@@ -114,7 +114,7 @@ Config (all optional, with defaults):
   before the chosen date; 409 if the customer already has a running series of that service.
 - A ticker (`BookingService.GenerateDue`) places each job as it comes within `JOB_LEAD_HOURS`: an
   estimate, a booking and its work order, the same as a single booking, then moves
-  `generated_through`. A date whose slot is taken, or already past, is skipped and logged.
+  `generated_through`. A date whose slot is taken, or already past, is skipped and logged; for a taken slot the customer is also emailed (when they have an address), once per run, with no retry.
 - A series ends on `DELETE /booking-series/:id` (204), when its template is deleted, or when its
   rule runs out. Jobs already placed stay; cancel them one by one.
 
@@ -190,7 +190,7 @@ booked.
 |---|---|
 | 400 | bad date or time format; off the grid; outside opening hours or past closing; a date outside the bookable range |
 | 404 | the service is missing; the location is missing or another customer's; the booking is another customer's |
-| 409 | the slot was taken meanwhile; the customer is at `BOOKING_MAX_LIVE` |
+| 409 | the slot was taken meanwhile; the customer is at `BOOKING_MAX_LIVE` bookings or series; work on the booking has started |
 
 Existing endpoint change: `POST /estimates/:id/decline` also cancels the linked booking.
 
@@ -276,6 +276,11 @@ its `work_order` (`id`, `status`, times, `notes`). `status` is one of `scheduled
 Migration 000017 adds `payments.method` (`cash`, `check`, `card`, `other`; default `other`) and, for
 cards, `card_brand` and `card_last4`, for reports. `POST /invoices/:id/payments` accepts
 `cash`, `check` or `other`; a card payment goes through `POST /invoices/:id/pay`, which knows the card.
+
+The saved-card routes (`/payment-methods`, `/invoices/:id/pay`) are **off until a gateway adapter is wired**:
+`cmd/api` passes no `PaymentGateway`, so nothing in this section runs in production yet. When a charge
+succeeds but the payment cannot be booked, `PayInvoice` refunds the charge (`PaymentGateway.Refund`); a failed
+refund is returned with the charge key and logged, for staff to settle by hand.
 
 ## Out of scope
 

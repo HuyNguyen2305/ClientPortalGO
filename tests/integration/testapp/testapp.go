@@ -86,7 +86,7 @@ func New(t *testing.T) *App {
 	cfg := config.Config{AdminAPIKey: AdminKey, QueryTimeout: 5 * time.Second, SessionTTL: time.Hour, ResetURLBase: ResetURL, Hours: Hours, MaxLiveBookings: 3}
 	gw := &FakeGateway{Cards: map[string][]model.Card{}, Charges: map[string]int64{}}
 	mailer := &FakeMailer{}
-	return &App{Handler: app.New(pool, cfg, log, gw, mailer), Pool: pool, Gateway: gw, Mailer: mailer, Jobs: app.NewBookings(pool, cfg)}
+	return &App{Handler: app.New(pool, cfg, log, gw, mailer), Pool: pool, Gateway: gw, Mailer: mailer, Jobs: app.NewBookings(pool, cfg, mailer)}
 }
 
 // FakeGateway is an in-memory payment gateway: no network, no Stripe key.
@@ -104,6 +104,12 @@ func (g *FakeGateway) Charge(_ context.Context, _, _ string, amountCents int64, 
 		return fmt.Errorf("%w: card declined", model.ErrPaymentFailed)
 	}
 	g.Charges[key] = amountCents
+	return nil
+}
+
+// Refund takes the charge back, so Charges holds only what the customer still paid.
+func (g *FakeGateway) Refund(_ context.Context, key string) error {
+	delete(g.Charges, key)
 	return nil
 }
 

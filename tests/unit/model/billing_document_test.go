@@ -96,3 +96,11 @@ func TestBalanceDueCents(t *testing.T) {
 	d := model.BillingDocument{TotalCents: 6500, AmountPaidCents: 1000}
 	assert.Equal(t, int64(5500), d.BalanceDueCents())
 }
+
+func TestEstimateLive(t *testing.T) {
+	for st, want := range map[model.Status]bool{
+		model.StatusDraft: true, model.StatusOpen: true, model.StatusAccepted: true, model.StatusDeclined: false,
+	} {
+		assert.Equal(t, want, model.EstimateLive(st), st)
+	}
+}

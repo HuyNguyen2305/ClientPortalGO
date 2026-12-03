@@ -19,6 +19,8 @@ type bookingFixture struct {
 	docs     *mocks.MockBillingDocumentRepository
 	locs     *mocks.MockLocationRepository
 	services *mocks.MockServiceRepository
+	people   *mocks.MockCustomerRepository
+	mailer   *mocks.MockMailer
 	svc      *service.BookingService
 	loc      *time.Location
 }
@@ -34,8 +36,10 @@ func newBookingFixture(t *testing.T) bookingFixture {
 		Maybe()
 	locs := mocks.NewMockLocationRepository(t)
 	services := mocks.NewMockServiceRepository(t)
-	return bookingFixture{docs: docs, locs: locs, services: services, loc: loc,
-		svc: service.NewBookingService(docs, locs, services, hours, 3, fixedNow)}
+	people := mocks.NewMockCustomerRepository(t)
+	mailer := mocks.NewMockMailer(t)
+	return bookingFixture{docs: docs, locs: locs, services: services, people: people, mailer: mailer, loc: loc,
+		svc: service.NewBookingService(docs, locs, services, people, mailer, hours, 3, fixedNow)}
 }
 
 var biMonthly = model.Service{ID: 2, Name: "Bi-Monthly Service", DurationMinutes: 30, PriceCents: 6500,
@@ -46,6 +50,12 @@ var weekly = model.Service{ID: 3, Name: "Weekly Service", DurationMinutes: 30, P
 	Status: model.ServiceActive, SetConfirmed: true,
 	Recurrence: model.Recurrence{Unit: model.RepeatWeekly, Every: 1, EndsKind: model.EndsNever},
 	Items:      []model.Item{{Name: "Visit", Quantity: 1, UnitPriceCents: 3000}, {Name: "Supplies", Quantity: 1, UnitPriceCents: 1500}}}
+
+// expectCount expects Book to lock the customer and find n upcoming single bookings.
+func (f bookingFixture) expectCount(n int) {
+	f.docs.EXPECT().LockCustomer(mock.Anything, custID).Return(nil)
+	f.docs.EXPECT().CountUpcomingSingles(mock.Anything, custID, mock.Anything).Return(n, nil)
+}
 
 func validBooking() model.BookingInput {
 	return model.BookingInput{ServiceID: 2, LocationID: 7, Date: "2026-11-12", Time: "07:00"}
@@ -80,7 +90,7 @@ func TestBook(t *testing.T) {
 		f := newBookingFixture(t)
 		f.services.EXPECT().Get(mock.Anything, int64(2)).Return(biMonthly, nil)
 		f.locs.EXPECT().Get(mock.Anything, custID, int64(7)).Return(model.Location{ID: 7}, nil)
-		f.docs.EXPECT().ListUpcoming(mock.Anything, custID, mock.Anything).Return(make([]model.Booking, 2), nil)
+		f.expectCount(2)
 		f.docs.EXPECT().Create(mock.Anything, mock.MatchedBy(func(d model.BillingDocument) bool {
 			return d.ParentType == model.ParentEstimate && d.Status == model.StatusOpen &&
 				d.CustomerID == custID && d.Location.ID == 7 && d.Title == "Bi-Monthly Service" &&
@@ -115,27 +125,13 @@ func TestBook(t *testing.T) {
 		assert.ErrorIs(t, err, model.ErrValidation)
 	})
 
-	t.Run("series jobs do not count against the cap", func(t *testing.T) {
-		f := newBookingFixture(t)
-		f.services.EXPECT().Get(mock.Anything, int64(2)).Return(biMonthly, nil)
-		f.locs.EXPECT().Get(mock.Anything, custID, int64(7)).Return(model.Location{ID: 7}, nil)
-		seriesID := int64(1)
-		jobs := []model.Booking{{SeriesID: &seriesID}, {SeriesID: &seriesID}, {SeriesID: &seriesID}, {}}
-		f.docs.EXPECT().ListUpcoming(mock.Anything, custID, mock.Anything).Return(jobs, nil)
-		f.docs.EXPECT().Create(mock.Anything, mock.Anything).Return(int64(41), nil)
-		f.docs.EXPECT().CreateBooking(mock.Anything, mock.Anything).Return(int64(8), nil)
-		f.docs.EXPECT().GetBooking(mock.Anything, custID, int64(8)).Return(model.Booking{ID: 8}, nil)
-		_, err := f.svc.Book(context.Background(), custID, validBooking())
-		require.NoError(t, err)
-	})
-
 	t.Run("a template that is not confirmed makes a draft estimate", func(t *testing.T) {
 		f := newBookingFixture(t)
 		unconfirmed := biMonthly
 		unconfirmed.SetConfirmed = false
 		f.services.EXPECT().Get(mock.Anything, int64(2)).Return(unconfirmed, nil)
 		f.locs.EXPECT().Get(mock.Anything, custID, int64(7)).Return(model.Location{ID: 7}, nil)
-		f.docs.EXPECT().ListUpcoming(mock.Anything, custID, mock.Anything).Return(nil, nil)
+		f.expectCount(0)
 		f.docs.EXPECT().Create(mock.Anything, mock.MatchedBy(func(d model.BillingDocument) bool { return d.Status == model.StatusDraft })).
 			Return(int64(41), nil)
 		f.docs.EXPECT().CreateBooking(mock.Anything, mock.Anything).Return(int64(8), nil)
@@ -148,7 +144,7 @@ func TestBook(t *testing.T) {
 		f := newBookingFixture(t)
 		f.services.EXPECT().Get(mock.Anything, int64(2)).Return(biMonthly, nil)
 		f.locs.EXPECT().Get(mock.Anything, custID, int64(7)).Return(model.Location{ID: 7}, nil)
-		f.docs.EXPECT().ListUpcoming(mock.Anything, custID, mock.Anything).Return(make([]model.Booking, 3), nil)
+		f.expectCount(3)
 		_, err := f.svc.Book(context.Background(), custID, validBooking())
 		assert.True(t, errors.Is(err, model.ErrConflict), "got %v", err)
 	})
@@ -157,7 +153,7 @@ func TestBook(t *testing.T) {
 		f := newBookingFixture(t)
 		f.services.EXPECT().Get(mock.Anything, int64(2)).Return(biMonthly, nil)
 		f.locs.EXPECT().Get(mock.Anything, custID, int64(7)).Return(model.Location{ID: 7}, nil)
-		f.docs.EXPECT().ListUpcoming(mock.Anything, custID, mock.Anything).Return(nil, nil)
+		f.expectCount(0)
 		f.docs.EXPECT().Create(mock.Anything, mock.Anything).Return(int64(41), nil)
 		f.docs.EXPECT().CreateBooking(mock.Anything, mock.Anything).Return(int64(0), model.ErrConflict)
 		_, err := f.svc.Book(context.Background(), custID, validBooking())
@@ -181,7 +177,19 @@ func TestBookSeries(t *testing.T) {
 		f := newBookingFixture(t)
 		f.services.EXPECT().Get(mock.Anything, int64(3)).Return(weekly, nil)
 		f.locs.EXPECT().Get(mock.Anything, custID, int64(7)).Return(model.Location{ID: 7}, nil)
+		f.docs.EXPECT().LockCustomer(mock.Anything, custID).Return(nil)
 		f.docs.EXPECT().HasLiveSeries(mock.Anything, custID, int64(3)).Return(true, nil)
+		_, err := f.svc.BookSeries(context.Background(), custID, seriesInput())
+		assert.ErrorIs(t, err, model.ErrConflict)
+	})
+
+	t.Run("the customer is at the series cap", func(t *testing.T) {
+		f := newBookingFixture(t)
+		f.services.EXPECT().Get(mock.Anything, int64(3)).Return(weekly, nil)
+		f.locs.EXPECT().Get(mock.Anything, custID, int64(7)).Return(model.Location{ID: 7}, nil)
+		f.docs.EXPECT().LockCustomer(mock.Anything, custID).Return(nil)
+		f.docs.EXPECT().HasLiveSeries(mock.Anything, custID, int64(3)).Return(false, nil)
+		f.docs.EXPECT().CountLiveSeries(mock.Anything, custID).Return(3, nil)
 		_, err := f.svc.BookSeries(context.Background(), custID, seriesInput())
 		assert.ErrorIs(t, err, model.ErrConflict)
 	})
@@ -190,7 +198,9 @@ func TestBookSeries(t *testing.T) {
 		f := newBookingFixture(t)
 		f.services.EXPECT().Get(mock.Anything, int64(3)).Return(weekly, nil)
 		f.locs.EXPECT().Get(mock.Anything, custID, int64(7)).Return(model.Location{ID: 7}, nil)
+		f.docs.EXPECT().LockCustomer(mock.Anything, custID).Return(nil)
 		f.docs.EXPECT().HasLiveSeries(mock.Anything, custID, int64(3)).Return(false, nil)
+		f.docs.EXPECT().CountLiveSeries(mock.Anything, custID).Return(2, nil)
 		first := time.Date(2026, 11, 12, 7, 0, 0, 0, f.loc)
 		f.docs.EXPECT().CreateSeries(mock.Anything, custID, int64(7), int64(3), first, time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)).
 			Return(int64(5), nil)
@@ -206,7 +216,6 @@ func TestBookSeries(t *testing.T) {
 		ended.Recurrence.EndsKind, ended.Recurrence.EndsOn = model.EndsOnDate, &end
 		f.services.EXPECT().Get(mock.Anything, int64(3)).Return(ended, nil)
 		f.locs.EXPECT().Get(mock.Anything, custID, int64(7)).Return(model.Location{ID: 7}, nil)
-		f.docs.EXPECT().HasLiveSeries(mock.Anything, custID, int64(3)).Return(false, nil)
 		_, err := f.svc.BookSeries(context.Background(), custID, seriesInput())
 		assert.ErrorIs(t, err, model.ErrValidation)
 	})
@@ -252,8 +261,8 @@ func TestCancelBooking(t *testing.T) {
 				f.docs.EXPECT().HasConvertedInvoice(mock.Anything, int64(41)).Return(tt.converted, nil)
 			}
 			if tt.wantWrite {
+				f.docs.EXPECT().CancelBookingForEstimate(mock.Anything, int64(41)).Return(true, nil).Once()
 				f.docs.EXPECT().UpdateStatus(mock.Anything, int64(41), model.StatusDeclined).Return(nil).Once()
-				f.docs.EXPECT().CancelBookingForEstimate(mock.Anything, int64(41)).Return(nil).Once()
 				f.docs.EXPECT().GetBooking(mock.Anything, custID, int64(8)).Return(cancelled, nil).Once()
 			}
 
@@ -266,6 +275,20 @@ func TestCancelBooking(t *testing.T) {
 			assert.NotNil(t, got.CancelledAt)
 		})
 	}
+}
+
+// Staff may start the work between Cancel's check and its update; the estimate must then stay as it is.
+func TestCancelBookingWorkStartedMeanwhile(t *testing.T) {
+	f := newBookingFixture(t)
+	live := model.Booking{ID: 8, CustomerID: custID, Estimate: model.BillingDocument{ID: 41}, StartsAt: fixedNow().Add(24 * time.Hour), Work: model.WorkScheduled}
+	f.docs.EXPECT().GetBooking(mock.Anything, custID, int64(8)).Return(live, nil)
+	f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentEstimate, int64(41)).
+		Return(model.BillingDocument{ID: 41, Status: model.StatusOpen}, nil)
+	f.docs.EXPECT().HasConvertedInvoice(mock.Anything, int64(41)).Return(false, nil)
+	f.docs.EXPECT().CancelBookingForEstimate(mock.Anything, int64(41)).Return(false, nil)
+
+	_, err := f.svc.Cancel(context.Background(), custID, 8) // UpdateStatus has no expectation: calling it fails the test
+	assert.ErrorIs(t, err, model.ErrConflict)
 }
 
 func TestSlots(t *testing.T) {
@@ -301,7 +324,7 @@ func TestDecliningAnEstimateCancelsItsBooking(t *testing.T) {
 	f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentEstimate, int64(41)).
 		Return(model.BillingDocument{ID: 41, Status: model.StatusOpen}, nil)
 	f.docs.EXPECT().UpdateStatus(mock.Anything, int64(41), model.StatusDeclined).Return(nil)
-	f.docs.EXPECT().CancelBookingForEstimate(mock.Anything, int64(41)).Return(nil).Once()
+	f.docs.EXPECT().CancelBookingForEstimate(mock.Anything, int64(41)).Return(true, nil).Once()
 	f.docs.EXPECT().Get(mock.Anything, custID, model.ParentEstimate, int64(41)).Return(model.BillingDocument{ID: 41}, nil)
 	f.docs.EXPECT().ListItems(mock.Anything, int64(41)).Return(nil, nil)
 

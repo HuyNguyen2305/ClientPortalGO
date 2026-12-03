@@ -58,8 +58,15 @@ type BillingDocumentRepository interface {
 	// SeriesJobEstimate returns the customer and estimate of a booking that is a job of a series;
 	// ok is false for any other booking.
 	SeriesJobEstimate(ctx context.Context, bookingID int64) (customerID, estimateID int64, ok bool, err error)
-	// CancelBookingForEstimate cancels the live booking that created the estimate, if any.
-	CancelBookingForEstimate(ctx context.Context, estimateID int64) error
+	// CancelBookingForEstimate cancels the live booking that created the estimate, if any, and reports
+	// whether it did; a booking whose work has started is left alone.
+	CancelBookingForEstimate(ctx context.Context, estimateID int64) (bool, error)
+	// LockCustomer locks the customer's row until the transaction ends, so limit checks are exact.
+	LockCustomer(ctx context.Context, id int64) error
+	// CountUpcomingSingles counts the customer's live single bookings (not series jobs) that end after now.
+	CountUpcomingSingles(ctx context.Context, customerID int64, now time.Time) (int, error)
+	// CountLiveSeries counts the customer's series that have not ended.
+	CountLiveSeries(ctx context.Context, customerID int64) (int, error)
 	// BusyIntervals returns every live booking overlapping [from, to), for any customer.
 	BusyIntervals(ctx context.Context, from, to time.Time) ([]model.Interval, error)
 	GetBooking(ctx context.Context, customerID, id int64) (model.Booking, error)
@@ -222,11 +229,13 @@ func (s *BillingDocumentService) Transition(ctx context.Context, customerID int6
 		}
 		// Declining the estimate a booking created cancels the visit and frees its slot.
 		if pt == model.ParentEstimate && to == model.StatusDeclined {
-			return tx.CancelBookingForEstimate(ctx, id)
+			_, err := tx.CancelBookingForEstimate(ctx, id)
+			return err
 		}
 		// Voiding the invoice of a booked visit cancels the visit too and frees its slot.
 		if pt == model.ParentInvoice && to == model.StatusVoid && doc.ConvertedFromID != nil {
-			return tx.CancelBookingForEstimate(ctx, *doc.ConvertedFromID)
+			_, err := tx.CancelBookingForEstimate(ctx, *doc.ConvertedFromID)
+			return err
 		}
 		return nil
 	})

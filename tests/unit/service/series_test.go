@@ -2,6 +2,8 @@ package service_test
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,7 +50,37 @@ func TestGenerateDue(t *testing.T) {
 		busy := model.Interval{Start: time.Date(2026, 11, 12, 7, 15, 0, 0, f.loc), End: time.Date(2026, 11, 12, 7, 45, 0, 0, f.loc)}
 		f.docs.EXPECT().BusyIntervals(mock.Anything, mock.Anything, mock.Anything).Return([]model.Interval{busy}, nil)
 		f.docs.EXPECT().AdvanceSeries(mock.Anything, int64(5), nov12, false).Return(nil)
+		email := "ann@example.com"
+		f.people.EXPECT().Get(mock.Anything, custID).Return(model.Customer{ID: custID, Email: &email}, nil)
+		f.mailer.EXPECT().Send(mock.Anything, email, mock.Anything, mock.MatchedBy(func(body string) bool {
+			return strings.Contains(body, "Thu 12 Nov 2026") && strings.Contains(body, "Weekly Service")
+		})).Return(nil)
 		require.NoError(t, f.svc.GenerateDue(context.Background()))
+	})
+
+	t.Run("a customer without an email is not mailed, and a failed send does not fail the run", func(t *testing.T) {
+		for _, tt := range []struct {
+			name    string
+			cust    model.Customer
+			sendErr error
+			sends   bool
+		}{
+			{"no email", model.Customer{ID: custID}, nil, false},
+			{"mailer down", model.Customer{ID: custID, Email: ptr("ann@example.com")}, errors.New("provider down"), true},
+		} {
+			f := newBookingFixture(t)
+			f.docs.EXPECT().ListDueSeries(mock.Anything, nov12).Return([]int64{5}, nil)
+			f.docs.EXPECT().LockSeries(mock.Anything, int64(5)).Return(dueSeries(f), nil)
+			f.services.EXPECT().Get(mock.Anything, int64(3)).Return(weekly, nil)
+			busy := model.Interval{Start: time.Date(2026, 11, 12, 7, 15, 0, 0, f.loc), End: time.Date(2026, 11, 12, 7, 45, 0, 0, f.loc)}
+			f.docs.EXPECT().BusyIntervals(mock.Anything, mock.Anything, mock.Anything).Return([]model.Interval{busy}, nil)
+			f.docs.EXPECT().AdvanceSeries(mock.Anything, int64(5), nov12, false).Return(nil)
+			f.people.EXPECT().Get(mock.Anything, custID).Return(tt.cust, nil)
+			if tt.sends {
+				f.mailer.EXPECT().Send(mock.Anything, "ann@example.com", mock.Anything, mock.Anything).Return(tt.sendErr)
+			}
+			require.NoError(t, f.svc.GenerateDue(context.Background()), tt.name)
+		}
 	})
 
 	t.Run("a job whose time has passed is skipped", func(t *testing.T) {
@@ -167,3 +199,5 @@ func TestCompleteSeriesJob(t *testing.T) {
 		})
 	}
 }
+
+func ptr[T any](v T) *T { return &v }
