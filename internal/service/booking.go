@@ -369,8 +369,8 @@ func (s *BookingService) Cancel(ctx context.Context, customerID, id int64) (mode
 		}
 		// Cancel the booking before declining: if staff started the work since the check above, nothing is
 		// cancelled and the whole transaction rolls back, so the estimate is never declined for a visit in progress.
-		// shortcut: a Start that commits between the check and this update can still slip past; row-lock
-		// the booking here and in Complete if that ever shows up.
+		// The repository locks the booking first, so a Start running now either wins (nothing is cancelled
+		// here) or waits for this transaction.
 		cancelled, err := tx.CancelBookingForEstimate(ctx, est.ID)
 		if err != nil {
 			return err
@@ -421,18 +421,22 @@ func (s *BookingService) Start(ctx context.Context, id int64) error {
 // the customer already converted it or declined it.
 func (s *BookingService) Complete(ctx context.Context, id int64, notes *string) error {
 	err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
-		if err := tx.AdvanceWork(ctx, id, model.WorkInProgress, model.WorkCompleted, notes); err != nil {
-			return err
-		}
+		// Lock the estimate before the booking (AdvanceWork locks it): Cancel and decline take them in that order,
+		// so the other order could deadlock.
 		customerID, estimateID, ok, err := tx.SeriesJobEstimate(ctx, id)
-		if err != nil || !ok {
-			return err
-		}
-		est, err := tx.GetForUpdate(ctx, customerID, model.ParentEstimate, estimateID)
 		if err != nil {
 			return err
 		}
-		if !model.EstimateLive(est.Status) {
+		var est model.BillingDocument
+		if ok {
+			if est, err = tx.GetForUpdate(ctx, customerID, model.ParentEstimate, estimateID); err != nil {
+				return err
+			}
+		}
+		if err := tx.AdvanceWork(ctx, id, model.WorkInProgress, model.WorkCompleted, notes); err != nil {
+			return err
+		}
+		if !ok || !model.EstimateLive(est.Status) {
 			return nil
 		}
 		converted, err := tx.HasConvertedInvoice(ctx, est.ID)

@@ -84,3 +84,34 @@ func TestTransition(t *testing.T) {
 		assert.True(t, errors.Is(err, model.ErrNotFound), "got %v", err)
 	})
 }
+
+func TestDecliningAnEstimateWhoseVisitHasStarted(t *testing.T) {
+	open := model.BillingDocument{ID: 41, Status: model.StatusOpen}
+	tests := []struct {
+		name    string
+		started bool
+		wantErr error
+	}{
+		{"no booking to cancel: the decline goes through", false, nil},
+		{"the visit already started: the estimate stays", true, model.ErrConflict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newDocFixture(t)
+			f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentEstimate, int64(41)).Return(open, nil)
+			f.docs.EXPECT().UpdateStatus(mock.Anything, int64(41), model.StatusDeclined).Return(nil).Maybe()
+			f.docs.EXPECT().CancelBookingForEstimate(mock.Anything, int64(41)).Return(false, nil)
+			f.docs.EXPECT().WorkStarted(mock.Anything, int64(41)).Return(tt.started, nil)
+			if tt.wantErr == nil {
+				f.docs.EXPECT().Get(mock.Anything, custID, model.ParentEstimate, int64(41)).Return(open, nil)
+				f.docs.EXPECT().ListItems(mock.Anything, int64(41)).Return(nil, nil)
+			}
+			_, err := f.svc.Transition(context.Background(), custID, model.ParentEstimate, 41, model.StatusDeclined)
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}

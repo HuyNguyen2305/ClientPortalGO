@@ -177,10 +177,12 @@ func TestCompleteSeriesJob(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newBookingFixture(t)
-			f.docs.EXPECT().AdvanceWork(mock.Anything, int64(9), model.WorkInProgress, model.WorkCompleted, mock.Anything).Return(nil)
+			advance := f.docs.EXPECT().AdvanceWork(mock.Anything, int64(9), model.WorkInProgress, model.WorkCompleted, mock.Anything).Return(nil)
 			f.docs.EXPECT().SeriesJobEstimate(mock.Anything, int64(9)).Return(custID, int64(41), tt.series, nil)
 			if tt.series {
-				f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentEstimate, int64(41)).Return(tt.estimate, nil)
+				// The estimate is locked before the booking: Cancel and decline lock in that order too.
+				lock := f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentEstimate, int64(41)).Return(tt.estimate, nil)
+				advance.NotBefore(lock.Call)
 			}
 			if tt.series && tt.estimate.Status != model.StatusDeclined {
 				f.docs.EXPECT().HasConvertedInvoice(mock.Anything, int64(41)).Return(tt.converted, nil)

@@ -61,6 +61,8 @@ type BillingDocumentRepository interface {
 	// CancelBookingForEstimate cancels the live booking that created the estimate, if any, and reports
 	// whether it did; a booking whose work has started is left alone.
 	CancelBookingForEstimate(ctx context.Context, estimateID int64) (bool, error)
+	// WorkStarted reports whether the estimate's live booking has work that is started or finished.
+	WorkStarted(ctx context.Context, estimateID int64) (bool, error)
 	// LockCustomer locks the customer's row until the transaction ends, so limit checks are exact.
 	LockCustomer(ctx context.Context, id int64) error
 	// CountUpcomingSingles counts the customer's live single bookings (not series jobs) that end after now.
@@ -229,8 +231,20 @@ func (s *BillingDocumentService) Transition(ctx context.Context, customerID int6
 		}
 		// Declining the estimate a booking created cancels the visit and frees its slot.
 		if pt == model.ParentEstimate && to == model.StatusDeclined {
-			_, err := tx.CancelBookingForEstimate(ctx, id)
-			return err
+			cancelled, err := tx.CancelBookingForEstimate(ctx, id)
+			if err != nil || cancelled {
+				return err
+			}
+			// Nothing was cancelled: either there is no booking, or staff already started the visit, which a
+			// decline must not undo.
+			started, err := tx.WorkStarted(ctx, id)
+			if err != nil {
+				return err
+			}
+			if started {
+				return fmt.Errorf("%w: work on %s %d has already started", model.ErrConflict, pt, doc.Number)
+			}
+			return nil
 		}
 		// Voiding the invoice of a booked visit cancels the visit too and frees its slot.
 		if pt == model.ParentInvoice && to == model.StatusVoid && doc.ConvertedFromID != nil {

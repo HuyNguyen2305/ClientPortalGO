@@ -42,17 +42,18 @@ func scanBooking(row pgx.Row) (model.Booking, error) {
 
 // AdvanceWork moves a live booking's work order from one status to the next, stamping started_at
 // or completed_at. A missing booking is ErrNotFound; one that is cancelled or not in status from
-// is ErrConflict.
+// is ErrConflict. The booking row is locked in the same statement, so a cancel that is running at
+// the same time either finishes first (this finds the booking cancelled) or waits for this.
 func (r *BillingDocuments) AdvanceWork(ctx context.Context, id int64, from, to model.WorkStatus, notes *string) error {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	tag, err := r.db.Exec(ctx,
-		`UPDATE work_orders SET status = $3, updated_at = now(),
+		`WITH b AS (SELECT id FROM bookings WHERE id = $1 AND cancelled_at IS NULL FOR UPDATE)
+		 UPDATE work_orders SET status = $3, updated_at = now(),
 		        started_at = CASE WHEN $3 = 'in_progress' THEN now() ELSE started_at END,
 		        completed_at = CASE WHEN $3 = 'completed' THEN now() ELSE completed_at END,
 		        notes = COALESCE($4, notes)
-		 WHERE booking_id = $1 AND status = $2
-		   AND EXISTS (SELECT 1 FROM bookings WHERE id = $1 AND cancelled_at IS NULL)`, id, from, to, notes)
+		 WHERE booking_id IN (SELECT id FROM b) AND status = $2`, id, from, to, notes)
 	if err != nil {
 		return fmt.Errorf("advance work on booking %d: %w", id, mapErr(err))
 	}
@@ -233,6 +234,12 @@ func (r *BillingDocuments) SeriesJobEstimate(ctx context.Context, bookingID int6
 func (r *BillingDocuments) CancelBookingForEstimate(ctx context.Context, estimateID int64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
+	// Lock first, then update in a second statement: that one takes a fresh snapshot, so it sees a Start that
+	// committed while this waited for the lock. A booking that is not there is fine.
+	if _, err := r.db.Exec(ctx,
+		`SELECT 1 FROM bookings WHERE estimate_id = $1 AND cancelled_at IS NULL FOR UPDATE`, estimateID); err != nil {
+		return false, fmt.Errorf("lock booking for estimate %d: %w", estimateID, err)
+	}
 	tag, err := r.db.Exec(ctx,
 		`UPDATE bookings SET cancelled_at = now(), updated_at = now()
 		 WHERE estimate_id = $1 AND cancelled_at IS NULL
@@ -242,6 +249,20 @@ func (r *BillingDocuments) CancelBookingForEstimate(ctx context.Context, estimat
 		return false, fmt.Errorf("cancel booking for estimate %d: %w", estimateID, err)
 	}
 	return tag.RowsAffected() > 0, nil
+}
+
+// WorkStarted reports whether the estimate's live booking has work that is started or finished.
+func (r *BillingDocuments) WorkStarted(ctx context.Context, estimateID int64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var found bool
+	if err := r.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM bookings b JOIN work_orders w ON w.booking_id = b.id
+		                WHERE b.estimate_id = $1 AND b.cancelled_at IS NULL AND w.status <> 'scheduled')`,
+		estimateID).Scan(&found); err != nil {
+		return false, fmt.Errorf("check started work for estimate %d: %w", estimateID, err)
+	}
+	return found, nil
 }
 
 // HasConvertedInvoice reports whether an invoice was created from the estimate; the unique

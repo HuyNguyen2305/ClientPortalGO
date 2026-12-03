@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -124,4 +125,98 @@ func TestSkippedRecurringJobIsEmailed(t *testing.T) {
 	require.Len(t, w.app.Mailer.Sent, 1)
 	assert.Equal(t, "ann@example.com", w.app.Mailer.Sent[0].To)
 	assert.Contains(t, w.app.Mailer.Sent[0].Body, "Weekly Service")
+}
+
+func TestDecliningAnEstimateAfterWorkStartedIsRefused(t *testing.T) {
+	w := newWorld(t)
+	r := w.book(t, w.customer, w.location, "09:00")
+	require.Equal(t, http.StatusCreated, r.code, r.body)
+	require.Equal(t, http.StatusNoContent,
+		w.app.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/bookings/%d/start", r.booking.ID), 0, nil).Code)
+
+	rec := w.app.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/estimates/%d/decline", r.booking.Estimate.ID), w.customer, nil)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+	var status string
+	require.NoError(t, w.app.Pool.QueryRow(t.Context(),
+		`SELECT status FROM billing_documents WHERE id = $1`, r.booking.Estimate.ID).Scan(&status))
+	assert.Equal(t, "open", status, "the estimate of a visit in progress stays")
+}
+
+// Staff starting the work and the customer cancelling the visit at the same moment must end in one state or the
+// other, never half of each, and never in a database deadlock.
+func TestStartAndCancelRacingLeaveOneConsistentState(t *testing.T) {
+	w := newWorld(t)
+	first, _ := testapp.Hours.BookableRange(time.Now())
+	for round := range 30 {
+		customer, location := newCustomer(t, w.app, fmt.Sprintf("Racer %d", round))
+		rec := w.app.Do(t, http.MethodPost, "/api/v1/bookings", customer, map[string]any{
+			"service_id": w.service.ID, "location_id": location,
+			"date": first.AddDate(0, 0, 1+round).Format(time.DateOnly), "time": "09:00",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		b := testapp.Decode[dto.BookingResponse](t, rec)
+
+		codes := make([]int, 2)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			codes[0] = w.app.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/bookings/%d/start", b.ID), 0, nil).Code
+		}()
+		go func() {
+			defer wg.Done()
+			codes[1] = w.app.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/bookings/%d/cancel", b.ID), customer, nil).Code
+		}()
+		wg.Wait()
+
+		var cancelled bool
+		var work, estimate string
+		require.NoError(t, w.app.Pool.QueryRow(t.Context(),
+			`SELECT bk.cancelled_at IS NOT NULL, wo.status, e.status
+			 FROM bookings bk JOIN work_orders wo ON wo.booking_id = bk.id JOIN billing_documents e ON e.id = bk.estimate_id
+			 WHERE bk.id = $1`, b.ID).Scan(&cancelled, &work, &estimate))
+		started := codes[0] == http.StatusNoContent
+		assert.NotContains(t, codes, http.StatusInternalServerError, "round %d: %v", round, codes)
+		if started {
+			assert.Equal(t, []any{false, "in_progress", "open"}, []any{cancelled, work, estimate}, "round %d: %v", round, codes)
+			assert.Equal(t, http.StatusConflict, codes[1], "round %d", round)
+		} else {
+			assert.Equal(t, []any{true, "scheduled", "declined"}, []any{cancelled, work, estimate}, "round %d: %v", round, codes)
+			assert.Equal(t, http.StatusConflict, codes[0], "round %d", round)
+		}
+	}
+}
+
+// A Start that holds the booking while Cancel runs: Cancel must wait, then see the work started and refuse.
+// Run without the booking lock in CancelBookingForEstimate and Cancel declines the estimate of a visit in progress.
+func TestCancelWaitsForAStartInFlight(t *testing.T) {
+	w := newWorld(t)
+	r := w.book(t, w.customer, w.location, "09:00")
+	require.Equal(t, http.StatusCreated, r.code, r.body)
+
+	tx, err := w.app.Pool.Begin(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(t.Context()) })
+	_, err = tx.Exec(t.Context(), `SELECT 1 FROM bookings WHERE id = $1 FOR UPDATE`, r.booking.ID)
+	require.NoError(t, err)
+
+	done := make(chan int, 1)
+	go func() {
+		done <- w.app.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/bookings/%d/cancel", r.booking.ID), w.customer, nil).Code
+	}()
+	select {
+	case code := <-done:
+		t.Fatalf("cancel did not wait for the booking lock, it answered %d", code)
+	case <-time.After(500 * time.Millisecond):
+	}
+	_, err = tx.Exec(t.Context(), `UPDATE work_orders SET status = 'in_progress' WHERE booking_id = $1`, r.booking.ID)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(t.Context()))
+
+	assert.Equal(t, http.StatusConflict, <-done)
+	var status string
+	require.NoError(t, w.app.Pool.QueryRow(t.Context(),
+		`SELECT status FROM billing_documents WHERE id = $1`, r.booking.Estimate.ID).Scan(&status))
+	assert.Equal(t, "open", status)
 }
