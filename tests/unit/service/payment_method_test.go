@@ -137,6 +137,9 @@ func TestPaymentMethodService_PayInvoice(t *testing.T) {
 				inv.EXPECT().RecordPayment(mock.Anything, int64(3), int64(9), int64(5000), "key-1", visa4242).
 					Return(model.BillingDocument{ID: 9}, tt.bookErr)
 			}
+			if tt.bookErr != nil { // the customer's money goes back when the payment cannot be booked
+				gw.EXPECT().Refund(mock.Anything, "invoice-9-key-1").Return(nil)
+			}
 			_, err := service.NewPaymentMethodService(links, gw, inv).PayInvoice(context.Background(), 3, 9, "pm_1", "key-1")
 			if tt.wantErr != nil {
 				assert.ErrorIs(t, err, tt.wantErr)
@@ -145,6 +148,25 @@ func TestPaymentMethodService_PayInvoice(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestPaymentMethodService_PayInvoice_RefundFailureIsReportedWithItsKey(t *testing.T) {
+	links, gw, inv := mocks.NewMockGatewayLinkRepository(t), mocks.NewMockPaymentGateway(t), mocks.NewMockInvoiceBooker(t)
+	open := model.BillingDocument{ID: 9, Status: model.StatusOpen, TotalCents: 5000}
+	inv.EXPECT().Get(mock.Anything, int64(3), model.ParentInvoice, int64(9)).Return(open, nil)
+	inv.EXPECT().PaymentRecorded(mock.Anything, int64(3), int64(9), "key-1").Return(false, nil)
+	links.EXPECT().StripeID(mock.Anything, int64(3)).Return("cus_1", nil)
+	gw.EXPECT().ListCards(mock.Anything, "cus_1").Return([]model.Card{{ID: "pm_1", Brand: "visa", Last4: "4242"}}, nil)
+	gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), "invoice-9-key-1").Return(nil)
+	inv.EXPECT().RecordPayment(mock.Anything, int64(3), int64(9), int64(5000), "key-1", visa4242).
+		Return(model.BillingDocument{}, model.ErrConflict)
+	refundErr := errors.New("gateway down")
+	gw.EXPECT().Refund(mock.Anything, "invoice-9-key-1").Return(refundErr)
+
+	_, err := service.NewPaymentMethodService(links, gw, inv).PayInvoice(context.Background(), 3, 9, "pm_1", "key-1")
+	assert.ErrorIs(t, err, model.ErrConflict)
+	assert.ErrorIs(t, err, refundErr)
+	assert.ErrorContains(t, err, "invoice-9-key-1")
 }
 
 func TestPaymentMethodService_PayInvoice_SameKeyOnTwoInvoicesChargesWithDifferentGatewayKeys(t *testing.T) {

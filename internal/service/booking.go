@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"clientportal/internal/model"
@@ -17,15 +18,19 @@ type BookingService struct {
 	docs     BillingDocumentRepository
 	locs     LocationRepository
 	services ServiceRepository
+	people   CustomerRepository // finds the address that skipped-job emails go to
+	mailer   Mailer
 	hours    model.Hours
-	maxLive  int // upcoming live bookings one customer may hold
+	maxLive  int // upcoming live single bookings, and running series, one customer may hold
 	now      func() time.Time
 }
 
-// NewBookingService returns a booking service; a customer may hold at most maxLive upcoming bookings.
+// NewBookingService returns a booking service; a customer may hold at most maxLive upcoming bookings and
+// maxLive running series. A recurring job that cannot be placed is emailed to the customer through mailer.
 func NewBookingService(docs BillingDocumentRepository, locs LocationRepository, services ServiceRepository,
-	hours model.Hours, maxLive int, now func() time.Time) *BookingService {
-	return &BookingService{docs: docs, locs: locs, services: services, hours: hours, maxLive: maxLive, now: now}
+	people CustomerRepository, mailer Mailer, hours model.Hours, maxLive int, now func() time.Time) *BookingService {
+	return &BookingService{docs: docs, locs: locs, services: services, people: people, mailer: mailer,
+		hours: hours, maxLive: maxLive, now: now}
 }
 
 // Location is the business timezone; responses show booked times in it.
@@ -97,26 +102,21 @@ func (s *BookingService) Book(ctx context.Context, customerID int64, in model.Bo
 	if err != nil {
 		return model.Booking{}, err
 	}
-	// shortcut: concurrent requests from one customer can pass this check together and exceed the
-	// cap by the number in flight; lock the customer row here if that ever matters.
-	live, err := s.docs.ListUpcoming(ctx, customerID, s.now())
-	if err != nil {
-		return model.Booking{}, fmt.Errorf("book: %w", err)
-	}
-	// Series jobs do not count: a series is its own unit, limited by the booking horizon.
-	single := 0
-	for _, b := range live {
-		if b.SeriesID == nil {
-			single++
-		}
-	}
-	if single >= s.maxLive {
-		return model.Booking{}, fmt.Errorf("%w: you already have %d upcoming bookings; cancel one first", model.ErrConflict, single)
-	}
 
 	var id int64
 	err = s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
-		var err error
+		// The customer lock makes the cap exact: a second request waits here and then sees the first booking.
+		if err := tx.LockCustomer(ctx, customerID); err != nil {
+			return err
+		}
+		// Series jobs do not count: a series has its own cap.
+		single, err := tx.CountUpcomingSingles(ctx, customerID, s.now())
+		if err != nil {
+			return err
+		}
+		if single >= s.maxLive {
+			return fmt.Errorf("%w: you already have %d upcoming bookings; cancel one first", model.ErrConflict, single)
+		}
 		id, err = s.createJob(ctx, tx, svc, customerID, in.LocationID, day, start, nil)
 		return err
 	})
@@ -176,18 +176,34 @@ func (s *BookingService) BookSeries(ctx context.Context, customerID int64, in mo
 	if _, err := s.locs.Get(ctx, customerID, in.LocationID); err != nil {
 		return 0, fmt.Errorf("book series: location: %w", err)
 	}
-	live, err := s.docs.HasLiveSeries(ctx, customerID, svc.ID)
-	if err != nil {
-		return 0, fmt.Errorf("book series: %w", err)
-	}
-	if live {
-		return 0, fmt.Errorf("%w: you already have a running series of service %d", model.ErrConflict, svc.ID)
-	}
 	firstDay := s.hours.LocalDay(first)
 	if len(svc.Recurrence.Days(firstDay, firstDay)) == 0 { // the series ended before the chosen first date
 		return 0, fmt.Errorf("%w: the series ends before %s", model.ErrValidation, in.Date)
 	}
-	id, err := s.docs.CreateSeries(ctx, customerID, in.LocationID, svc.ID, first, firstDay.AddDate(0, 0, -1))
+	var id int64
+	err = s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
+		// The customer lock makes both checks exact: a double request waits here and then sees the first series.
+		if err := tx.LockCustomer(ctx, customerID); err != nil {
+			return err
+		}
+		live, err := tx.HasLiveSeries(ctx, customerID, svc.ID)
+		if err != nil {
+			return err
+		}
+		if live {
+			return fmt.Errorf("%w: you already have a running series of service %d", model.ErrConflict, svc.ID)
+		}
+		// A series holds a slot every period, so one customer's series are capped like their single bookings.
+		running, err := tx.CountLiveSeries(ctx, customerID)
+		if err != nil {
+			return err
+		}
+		if running >= s.maxLive {
+			return fmt.Errorf("%w: you already have %d running series; end one first", model.ErrConflict, running)
+		}
+		id, err = tx.CreateSeries(ctx, customerID, in.LocationID, svc.ID, first, firstDay.AddDate(0, 0, -1))
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("book series: %w", err)
 	}
@@ -227,7 +243,11 @@ func (s *BookingService) GenerateDue(ctx context.Context) error {
 // shortcut: Days recounts from the first date on every run, fine for years of daily jobs; keep the
 // next date on the series if that ever shows up in the profile.
 func (s *BookingService) generate(ctx context.Context, id int64, now, through time.Time) error {
-	return s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
+	var missed []time.Time // dates whose slot another booking holds
+	var svc model.Service
+	var customerID int64
+	err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
+		missed = nil
 		run, err := tx.LockSeries(ctx, id)
 		if errors.Is(err, model.ErrNotFound) { // another instance has it, or it ended meanwhile
 			return nil
@@ -235,8 +255,8 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 		if err != nil {
 			return err
 		}
-		svc, err := s.services.Get(ctx, run.ServiceID)
-		if err != nil {
+		customerID = run.CustomerID
+		if svc, err = s.services.Get(ctx, run.ServiceID); err != nil {
 			return err
 		}
 		rule := svc.Recurrence
@@ -264,6 +284,9 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 				})
 				if taken || !start.After(now) {
 					slog.WarnContext(ctx, "recurring job skipped", "series", id, "date", d.Format(time.DateOnly), "slot_taken", taken)
+					if taken {
+						missed = append(missed, d)
+					}
 					continue
 				}
 				if _, err := s.createJob(ctx, tx, svc, run.CustomerID, run.LocationID, d, start, &id); err != nil {
@@ -279,6 +302,35 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 		}
 		return tx.AdvanceSeries(ctx, id, through, done)
 	})
+	if err != nil {
+		return err
+	}
+	s.notifyMissed(ctx, customerID, svc.Name, missed)
+	return nil
+}
+
+// notifyMissed emails the customer that these dates of their recurring service could not be booked
+// because the time was taken. A customer without an email, or a failed send, is only logged: the job
+// run must not fail over a message.
+// shortcut: one email per series per run and no retry if the mailer is down; add an outbox if that matters.
+func (s *BookingService) notifyMissed(ctx context.Context, customerID int64, name string, dates []time.Time) {
+	if len(dates) == 0 {
+		return
+	}
+	c, err := s.people.Get(ctx, customerID)
+	if err != nil || c.Email == nil {
+		slog.WarnContext(ctx, "skipped recurring job not announced", "customer_id", customerID, "err", err)
+		return
+	}
+	lines := make([]string, len(dates))
+	for i, d := range dates {
+		lines[i] = d.Format("Mon 2 Jan 2006")
+	}
+	body := "We could not book these dates of your recurring " + name + " because the time was already taken:\n\n" +
+		strings.Join(lines, "\n") + "\n\nYour other visits are unchanged. Please contact us to arrange another time."
+	if err := s.mailer.Send(ctx, *c.Email, "A recurring visit could not be booked", body); err != nil {
+		slog.ErrorContext(ctx, "send skipped job email", "customer_id", customerID, "err", err)
+	}
 }
 
 // Cancel cancels one of the customer's live bookings and declines its estimate, freeing the slot.
@@ -305,7 +357,7 @@ func (s *BookingService) Cancel(ctx context.Context, customerID, id int64) (mode
 		if err != nil {
 			return err
 		}
-		if est.Status != model.StatusDraft && est.Status != model.StatusOpen && est.Status != model.StatusAccepted {
+		if !model.EstimateLive(est.Status) {
 			return fmt.Errorf("%w: estimate %d is %s and cannot be cancelled", model.ErrConflict, est.Number, est.Status)
 		}
 		converted, err := tx.HasConvertedInvoice(ctx, est.ID)
@@ -315,10 +367,18 @@ func (s *BookingService) Cancel(ctx context.Context, customerID, id int64) (mode
 		if converted {
 			return fmt.Errorf("%w: estimate %d already became an invoice", model.ErrConflict, est.Number)
 		}
-		if err := tx.UpdateStatus(ctx, est.ID, model.StatusDeclined); err != nil {
+		// Cancel the booking before declining: if staff started the work since the check above, nothing is
+		// cancelled and the whole transaction rolls back, so the estimate is never declined for a visit in progress.
+		// The repository locks the booking first, so a Start running now either wins (nothing is cancelled
+		// here) or waits for this transaction.
+		cancelled, err := tx.CancelBookingForEstimate(ctx, est.ID)
+		if err != nil {
 			return err
 		}
-		return tx.CancelBookingForEstimate(ctx, est.ID)
+		if !cancelled {
+			return fmt.Errorf("%w: work on booking %d has already started", model.ErrConflict, id)
+		}
+		return tx.UpdateStatus(ctx, est.ID, model.StatusDeclined)
 	})
 	if err != nil {
 		return model.Booking{}, fmt.Errorf("cancel booking: %w", err)
@@ -361,18 +421,22 @@ func (s *BookingService) Start(ctx context.Context, id int64) error {
 // the customer already converted it or declined it.
 func (s *BookingService) Complete(ctx context.Context, id int64, notes *string) error {
 	err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
-		if err := tx.AdvanceWork(ctx, id, model.WorkInProgress, model.WorkCompleted, notes); err != nil {
-			return err
-		}
+		// Lock the estimate before the booking (AdvanceWork locks it): Cancel and decline take them in that order,
+		// so the other order could deadlock.
 		customerID, estimateID, ok, err := tx.SeriesJobEstimate(ctx, id)
-		if err != nil || !ok {
-			return err
-		}
-		est, err := tx.GetForUpdate(ctx, customerID, model.ParentEstimate, estimateID)
 		if err != nil {
 			return err
 		}
-		if est.Status != model.StatusDraft && est.Status != model.StatusOpen && est.Status != model.StatusAccepted {
+		var est model.BillingDocument
+		if ok {
+			if est, err = tx.GetForUpdate(ctx, customerID, model.ParentEstimate, estimateID); err != nil {
+				return err
+			}
+		}
+		if err := tx.AdvanceWork(ctx, id, model.WorkInProgress, model.WorkCompleted, notes); err != nil {
+			return err
+		}
+		if !ok || !model.EstimateLive(est.Status) {
 			return nil
 		}
 		converted, err := tx.HasConvertedInvoice(ctx, est.ID)

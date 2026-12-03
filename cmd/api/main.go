@@ -69,7 +69,7 @@ func run(log *slog.Logger) error {
 
 	// Places each recurring job as its date comes due; safe beside other instances (rows are locked).
 	go func() {
-		jobs := app.NewBookings(pool, cfg)
+		jobs := app.NewBookings(pool, cfg, mailer)
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
 		for {

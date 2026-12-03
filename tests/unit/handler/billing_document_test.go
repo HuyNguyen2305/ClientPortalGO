@@ -41,7 +41,7 @@ func docRouter(t *testing.T) http.Handler {
 		Locations: service.NewLocationService(locs),
 		Documents: service.NewBillingDocumentService(docs, locs, time.Now),
 		Catalog:   service.NewCatalog(services),
-		Bookings:  service.NewBookingService(docs, locs, services, hours, 3, time.Now),
+		Bookings:  service.NewBookingService(docs, locs, services, nil, nil, hours, 3, time.Now),
 	})
 }
 

@@ -42,17 +42,18 @@ func scanBooking(row pgx.Row) (model.Booking, error) {
 
 // AdvanceWork moves a live booking's work order from one status to the next, stamping started_at
 // or completed_at. A missing booking is ErrNotFound; one that is cancelled or not in status from
-// is ErrConflict.
+// is ErrConflict. The booking row is locked in the same statement, so a cancel that is running at
+// the same time either finishes first (this finds the booking cancelled) or waits for this.
 func (r *BillingDocuments) AdvanceWork(ctx context.Context, id int64, from, to model.WorkStatus, notes *string) error {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	tag, err := r.db.Exec(ctx,
-		`UPDATE work_orders SET status = $3, updated_at = now(),
+		`WITH b AS (SELECT id FROM bookings WHERE id = $1 AND cancelled_at IS NULL FOR UPDATE)
+		 UPDATE work_orders SET status = $3, updated_at = now(),
 		        started_at = CASE WHEN $3 = 'in_progress' THEN now() ELSE started_at END,
 		        completed_at = CASE WHEN $3 = 'completed' THEN now() ELSE completed_at END,
 		        notes = COALESCE($4, notes)
-		 WHERE booking_id = $1 AND status = $2
-		   AND EXISTS (SELECT 1 FROM bookings WHERE id = $1 AND cancelled_at IS NULL)`, id, from, to, notes)
+		 WHERE booking_id IN (SELECT id FROM b) AND status = $2`, id, from, to, notes)
 	if err != nil {
 		return fmt.Errorf("advance work on booking %d: %w", id, mapErr(err))
 	}
@@ -111,6 +112,44 @@ func (r *BillingDocuments) HasLiveSeries(ctx context.Context, customerID, servic
 		return false, fmt.Errorf("check live series: %w", err)
 	}
 	return found, nil
+}
+
+// LockCustomer locks the customer's row until the transaction ends, so two requests of one customer
+// cannot both pass a limit check. NO KEY UPDATE leaves the foreign-key inserts of other transactions alone.
+func (r *BillingDocuments) LockCustomer(ctx context.Context, id int64) error {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var one int
+	if err := r.db.QueryRow(ctx, `SELECT 1 FROM customers WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&one); err != nil {
+		return fmt.Errorf("lock customer %d: %w", id, mapErr(err))
+	}
+	return nil
+}
+
+// CountUpcomingSingles counts the customer's live single bookings (not jobs of a series) that end after now.
+func (r *BillingDocuments) CountUpcomingSingles(ctx context.Context, customerID int64, now time.Time) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var n int
+	if err := r.db.QueryRow(ctx,
+		`SELECT count(*) FROM bookings
+		 WHERE customer_id = $1 AND series_id IS NULL AND cancelled_at IS NULL AND ends_at > $2`,
+		customerID, now).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count upcoming bookings: %w", err)
+	}
+	return n, nil
+}
+
+// CountLiveSeries counts the customer's series that have not ended.
+func (r *BillingDocuments) CountLiveSeries(ctx context.Context, customerID int64) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var n int
+	if err := r.db.QueryRow(ctx,
+		`SELECT count(*) FROM booking_series WHERE customer_id = $1 AND ended_at IS NULL`, customerID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count live series: %w", err)
+	}
+	return n, nil
 }
 
 // EndSeries ends the customer's running series so it places no more jobs; a missing, foreign or
@@ -189,19 +228,41 @@ func (r *BillingDocuments) SeriesJobEstimate(ctx context.Context, bookingID int6
 	return customerID, estimateID, true, nil
 }
 
-// CancelBookingForEstimate cancels the live booking that created the estimate; no booking is fine.
-// A booking whose work has started or finished is left alone, so history is never rewritten as cancelled.
-func (r *BillingDocuments) CancelBookingForEstimate(ctx context.Context, estimateID int64) error {
+// CancelBookingForEstimate cancels the live booking that created the estimate and reports whether it did;
+// no booking is fine. A booking whose work has started or finished is left alone, so history is never
+// rewritten as cancelled.
+func (r *BillingDocuments) CancelBookingForEstimate(ctx context.Context, estimateID int64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
+	// Lock first, then update in a second statement: that one takes a fresh snapshot, so it sees a Start that
+	// committed while this waited for the lock. A booking that is not there is fine.
 	if _, err := r.db.Exec(ctx,
+		`SELECT 1 FROM bookings WHERE estimate_id = $1 AND cancelled_at IS NULL FOR UPDATE`, estimateID); err != nil {
+		return false, fmt.Errorf("lock booking for estimate %d: %w", estimateID, err)
+	}
+	tag, err := r.db.Exec(ctx,
 		`UPDATE bookings SET cancelled_at = now(), updated_at = now()
 		 WHERE estimate_id = $1 AND cancelled_at IS NULL
 		   AND NOT EXISTS (SELECT 1 FROM work_orders w WHERE w.booking_id = bookings.id AND w.status <> 'scheduled')`,
-		estimateID); err != nil {
-		return fmt.Errorf("cancel booking for estimate %d: %w", estimateID, err)
+		estimateID)
+	if err != nil {
+		return false, fmt.Errorf("cancel booking for estimate %d: %w", estimateID, err)
 	}
-	return nil
+	return tag.RowsAffected() > 0, nil
+}
+
+// WorkStarted reports whether the estimate's live booking has work that is started or finished.
+func (r *BillingDocuments) WorkStarted(ctx context.Context, estimateID int64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var found bool
+	if err := r.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM bookings b JOIN work_orders w ON w.booking_id = b.id
+		                WHERE b.estimate_id = $1 AND b.cancelled_at IS NULL AND w.status <> 'scheduled')`,
+		estimateID).Scan(&found); err != nil {
+		return false, fmt.Errorf("check started work for estimate %d: %w", estimateID, err)
+	}
+	return found, nil
 }
 
 // HasConvertedInvoice reports whether an invoice was created from the estimate; the unique
