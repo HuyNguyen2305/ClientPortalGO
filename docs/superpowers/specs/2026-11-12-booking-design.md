@@ -287,3 +287,12 @@ refund is returned with the charge key and logged, for staff to settle by hand.
 
 Rescheduling; several crews; per-weekday hours and holidays; admin authentication; technicians,
 travel time, reminders; work-order assignment, photos and checklists.
+
+## Reports
+
+ReportsGO reads this database through the `reports` schema (migration 000018): views `customers` (no email or
+phone), `billing_documents` (with `balance_due_cents`), `payments` (method, card brand and last4, invoice number) and
+`work_orders` (status `cancelled` when the booking was cancelled; service name, series and estimate ids). Access is for
+the role `reports_ro`, which an operator creates by hand (`CREATE ROLE reports_ro LOGIN PASSWORD '...'`) and then
+grants with `GRANT USAGE ON SCHEMA reports` and `GRANT SELECT ON ALL TABLES IN SCHEMA reports`; it has no access to
+the tables in `public`. The views are plain, not materialized.
