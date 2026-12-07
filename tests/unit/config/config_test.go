@@ -14,7 +14,7 @@ import (
 const adminKey = "0123456789abcdef0123456789abcdef" // the minimum length
 
 func TestLoad(t *testing.T) {
-	keys := []string{"DATABASE_URL", "ADMIN_API_KEY", "PORT", "DB_MAX_CONNS", "QUERY_TIMEOUT", "BOOKING_MAX_LIVE", "SESSION_TTL", "MAIL_API_KEY", "MAIL_FROM", "RESET_URL_BASE", "APP_ENV", "TRUSTED_PROXIES"}
+	keys := []string{"DATABASE_URL", "ADMIN_API_KEY", "PORT", "DB_MAX_CONNS", "QUERY_TIMEOUT", "BOOKING_MAX_LIVE", "SESSION_TTL", "MAIL_API_KEY", "MAIL_FROM", "RESET_URL_BASE", "APP_ENV", "TRUSTED_PROXIES", "STRIPE_API_KEY"}
 	tests := []struct {
 		name    string
 		env     map[string]string
@@ -27,6 +27,8 @@ func TestLoad(t *testing.T) {
 			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "9000", DBMaxConns: 25, QueryTimeout: 2 * time.Second, SessionTTL: time.Hour, ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 5}, false},
 		{"mail settings", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "MAIL_API_KEY": "re_1", "MAIL_FROM": "a@b.c", "RESET_URL_BASE": "https://p.test/reset"},
 			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, MailAPIKey: "re_1", MailFrom: "a@b.c", ResetURLBase: "https://p.test/reset", MaxLiveBookings: 3}, false},
+		{"stripe key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "sk_test_1"},
+			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, StripeAPIKey: "sk_test_1", ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3}, false},
 		{"short admin key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": "change-me"}, config.Config{}, true},
 		{"production without mail key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "APP_ENV": "production"}, config.Config{}, true},
 		{"production with mail key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "APP_ENV": "production", "MAIL_API_KEY": "re_1", "MAIL_FROM": "a@b.c"},

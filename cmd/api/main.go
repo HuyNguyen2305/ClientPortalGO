@@ -17,6 +17,7 @@ import (
 	"clientportal/internal/app"
 	"clientportal/internal/config"
 	"clientportal/internal/mail"
+	"clientportal/internal/payment"
 	"clientportal/internal/service"
 )
 
@@ -56,11 +57,16 @@ func run(log *slog.Logger) error {
 		mailer = mail.NewResend(cfg.MailAPIKey, cfg.MailFrom, "https://api.resend.com/emails")
 	}
 
+	// A nil gateway keeps the saved-card routes off; assign only when the key is set, so the interface is not a typed nil.
+	var gw service.PaymentGateway
+	if cfg.StripeAPIKey != "" {
+		gw = payment.NewStripe(cfg.StripeAPIKey, "https://api.stripe.com")
+	}
+
 	gin.SetMode(gin.ReleaseMode)
 	srv := &http.Server{
-		Addr: ":" + cfg.Port,
-		// nil gateway: the real Stripe adapter is not written yet (see PR notes), so the routes stay off.
-		Handler:           app.New(pool, cfg, log, nil, mailer),
+		Addr:              ":" + cfg.Port,
+		Handler:           app.New(pool, cfg, log, gw, mailer),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

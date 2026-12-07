@@ -25,6 +25,8 @@ type Config struct {
 	// MailAPIKey switches reset emails from the log to the mail provider; MailFrom is the sender address.
 	MailAPIKey string
 	MailFrom   string
+	// StripeAPIKey switches the saved-card and card-payment routes on; empty leaves them off.
+	StripeAPIKey string
 	// ResetURLBase is the front-end page a reset email links to; the token is appended as ?token=.
 	ResetURLBase string
 	// AppEnv is "production" or anything else; production refuses to start without a mail provider.
@@ -50,6 +52,7 @@ func Load() (Config, error) {
 		SessionTTL:   30 * 24 * time.Hour,
 		MailAPIKey:   os.Getenv("MAIL_API_KEY"),
 		MailFrom:     os.Getenv("MAIL_FROM"),
+		StripeAPIKey: os.Getenv("STRIPE_API_KEY"),
 		ResetURLBase: envOr("RESET_URL_BASE", "http://localhost:3000/reset-password"),
 		AppEnv:       os.Getenv("APP_ENV"),
 	}
