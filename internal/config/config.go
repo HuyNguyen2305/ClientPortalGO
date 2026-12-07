@@ -52,7 +52,7 @@ func Load() (Config, error) {
 		SessionTTL:   30 * 24 * time.Hour,
 		MailAPIKey:   os.Getenv("MAIL_API_KEY"),
 		MailFrom:     os.Getenv("MAIL_FROM"),
-		StripeAPIKey: os.Getenv("STRIPE_API_KEY"),
+		StripeAPIKey: strings.TrimSpace(os.Getenv("STRIPE_API_KEY")),
 		ResetURLBase: envOr("RESET_URL_BASE", "http://localhost:3000/reset-password"),
 		AppEnv:       os.Getenv("APP_ENV"),
 	}
@@ -90,6 +90,10 @@ func Load() (Config, error) {
 	}
 	if cfg.MailAPIKey != "" && cfg.MailFrom == "" {
 		return Config{}, errors.New("MAIL_FROM is required when MAIL_API_KEY is set")
+	}
+	// A publishable key (pk_) or a typo would switch the routes on and fail only at the first card call.
+	if k := cfg.StripeAPIKey; k != "" && !strings.HasPrefix(k, "sk_") && !strings.HasPrefix(k, "rk_") {
+		return Config{}, errors.New("STRIPE_API_KEY must be a secret key starting with sk_ or rk_")
 	}
 	if v := os.Getenv("SESSION_TTL"); v != "" {
 		d, err := time.ParseDuration(v)

@@ -18,8 +18,10 @@ func stripeStub(t *testing.T, status int, body string) (*payment.Stripe, *http.R
 	t.Helper()
 	last := &http.Request{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.NoError(t, r.ParseForm())
-		*last = *r
+		assert.NoError(t, r.ParseForm()) // not require: a handler runs outside the test goroutine
+		if last.URL == nil {             // keep the first request: Charge follows its POST with a GET
+			*last = *r
+		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	}))
@@ -55,6 +57,7 @@ func TestStripe_ListCards(t *testing.T) {
 	assert.Equal(t, http.MethodGet, req.Method)
 	assert.Equal(t, "cus_1", req.URL.Query().Get("customer"))
 	assert.Equal(t, "card", req.URL.Query().Get("type"))
+	assert.Equal(t, "100", req.URL.Query().Get("limit"))
 }
 
 func TestStripe_ListCardsNoneIsEmptyNotNil(t *testing.T) {
@@ -105,12 +108,44 @@ func TestStripe_Charge(t *testing.T) {
 	}
 }
 
+// A retry under the same key makes Stripe replay the first charge answer, so Charge must read the intent fresh.
+func TestStripe_ChargeRefusesAChargeThatWasRefunded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			assert.Equal(t, "/v1/payment_intents/pi_1", r.URL.Path)
+			assert.Equal(t, "latest_charge", r.URL.Query().Get("expand[]"))
+			_, _ = w.Write([]byte(`{"latest_charge":{"amount_refunded":5000}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"pi_1","status":"succeeded"}`))
+	}))
+	t.Cleanup(srv.Close)
+	ref, err := payment.NewStripe("sk_test", srv.URL).Charge(context.Background(), "cus_1", "pm_1", 5000, "invoice-9-5000-k")
+	assert.Empty(t, ref)
+	assert.ErrorIs(t, err, model.ErrPaymentFailed)
+}
+
 func TestStripe_Refund(t *testing.T) {
-	gw, req := stripeStub(t, 200, `{}`)
-	require.NoError(t, gw.Refund(context.Background(), "pi_1", "invoice-9-k"))
-	assert.Equal(t, "/v1/refunds", req.URL.Path)
-	assert.Equal(t, "pi_1", req.PostForm.Get("payment_intent"))
-	assert.Equal(t, "refund-invoice-9-k", req.Header.Get("Idempotency-Key"))
+	tests := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{"succeeded", `{"status":"succeeded"}`, false},
+		{"pending is on its way", `{"status":"pending"}`, false},
+		{"failed is an error", `{"status":"failed"}`, true},
+		{"needs action is an error", `{"status":"requires_action"}`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gw, req := stripeStub(t, 200, tt.body)
+			err := gw.Refund(context.Background(), "pi_1", "invoice-9-k")
+			assert.Equal(t, tt.wantErr, err != nil)
+			assert.Equal(t, "/v1/refunds", req.URL.Path)
+			assert.Equal(t, "pi_1", req.PostForm.Get("payment_intent"))
+			assert.Equal(t, "refund-invoice-9-k", req.Header.Get("Idempotency-Key"))
+		})
+	}
 }
 
 func TestStripe_ProviderErrorIsNotAPaymentFailure(t *testing.T) {
