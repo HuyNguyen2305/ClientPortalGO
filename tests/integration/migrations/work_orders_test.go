@@ -51,7 +51,8 @@ func TestWorkOrdersTable(t *testing.T) {
 			_, err = pool.Exec(ctx, string(sql))
 			require.NoError(t, err, file)
 		}
-		run("000018_reports_views.down.sql") // the reports views depend on work_orders
+		run("000019_reports_more.down.sql") // the reports views depend on work_orders
+		run("000018_reports_views.down.sql")
 		run("000015_work_orders_table.down.sql")
 		var status, notes string
 		require.NoError(t, pool.QueryRow(ctx, `SELECT status, notes FROM bookings WHERE id = $1`, booking).Scan(&status, &notes))

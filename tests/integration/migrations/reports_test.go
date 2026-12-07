@@ -77,14 +77,42 @@ func TestReportsViews(t *testing.T) {
 		}
 		assert.Equal(t, []string{"completed", "cancelled"}, got)
 	})
-	t.Run("customers count locations and hide contact details", func(t *testing.T) {
+	t.Run("customers count locations and carry contact details", func(t *testing.T) {
+		_, err := pool.Exec(ctx, `UPDATE customers SET email = 'w@example.com', phone = '555-0100' WHERE id = $1`, cust)
+		require.NoError(t, err)
 		var locations int64
-		require.NoError(t, pool.QueryRow(ctx, `SELECT location_count FROM reports.customers WHERE id = $1`, cust).Scan(&locations))
+		var email, phone string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT location_count, email, phone FROM reports.customers WHERE id = $1`, cust).Scan(&locations, &email, &phone))
 		assert.EqualValues(t, 1, locations)
-		var contact int
+		assert.Equal(t, []string{"w@example.com", "555-0100"}, []string{email, phone})
+	})
+	t.Run("locations and services", func(t *testing.T) {
+		var city string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT city FROM reports.locations WHERE id = $1`, loc).Scan(&city))
+		assert.Equal(t, "San Antonio", city)
+		var name, status string
+		var price int64
+		require.NoError(t, pool.QueryRow(ctx, `SELECT name, price_cents, status FROM reports.services WHERE id = $1`, svc).Scan(&name, &price, &status))
+		assert.Equal(t, []any{"Bi-Monthly Service", int64(6500), "active"}, []any{name, price, status})
+	})
+	t.Run("series are active until ended", func(t *testing.T) {
+		var series int64
 		require.NoError(t, pool.QueryRow(ctx,
-			`SELECT count(*) FROM information_schema.columns WHERE table_schema = 'reports' AND column_name IN ('email', 'phone')`).Scan(&contact))
-		assert.Zero(t, contact)
+			`INSERT INTO booking_series (customer_id, location_id, service_id, first_starts_at, generated_through)
+			 VALUES ($1, $2, $3, '2026-12-10 09:00-06', '2026-12-09') RETURNING id`, cust, loc, svc).Scan(&series))
+		var status string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM reports.booking_series WHERE id = $1`, series).Scan(&status))
+		assert.Equal(t, "active", status)
+		_, err := pool.Exec(ctx, `UPDATE booking_series SET ended_at = now() WHERE id = $1`, series)
+		require.NoError(t, err)
+		require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM reports.booking_series WHERE id = $1`, series).Scan(&status))
+		assert.Equal(t, "ended", status)
+	})
+	t.Run("date indexes exist", func(t *testing.T) {
+		var n int
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE indexname IN ('payments_paid_at_idx', 'bookings_starts_at_idx')`).Scan(&n))
+		assert.Equal(t, 2, n)
 	})
 	t.Run("a read-only role sees the views and nothing else", func(t *testing.T) {
 		// Roles belong to the server, not the test database, so use a unique one and drop it after.
@@ -93,6 +121,9 @@ func TestReportsViews(t *testing.T) {
 			`CREATE ROLE ` + role,
 			`GRANT USAGE ON SCHEMA reports TO ` + role,
 			`GRANT SELECT ON ALL TABLES IN SCHEMA reports TO ` + role,
+			// as seeds/reports_role.sql does, so a view made later is readable without a new grant
+			`ALTER DEFAULT PRIVILEGES IN SCHEMA reports GRANT SELECT ON TABLES TO ` + role,
+			`CREATE VIEW reports.later AS SELECT 1 AS one`,
 		} {
 			_, err := pool.Exec(ctx, q)
 			require.NoError(t, err)
@@ -112,6 +143,7 @@ func TestReportsViews(t *testing.T) {
 		var n int
 		require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM reports.payments`).Scan(&n))
 		assert.Equal(t, 2, n)
+		require.NoError(t, conn.QueryRow(ctx, `SELECT one FROM reports.later`).Scan(&n))
 		_, err = conn.Exec(ctx, `SELECT 1 FROM customers`)
 		assert.Equal(t, "42501", pgCode(t, err))
 	})
