@@ -70,7 +70,7 @@ func (s *PaymentMethodService) SetupIntent(ctx context.Context, customerID int64
 	return secret, nil
 }
 
-// List returns the customer's saved cards. shortcut: first page only (Stripe's default 10 cards), upgrade when a customer needs more.
+// List returns the customer's saved cards. shortcut: first 100 cards only, page through the rest when a customer needs more.
 func (s *PaymentMethodService) List(ctx context.Context, customerID int64) ([]model.Card, error) {
 	gid, err := s.links.StripeID(ctx, customerID)
 	if err != nil {
@@ -143,9 +143,14 @@ func (s *PaymentMethodService) PayInvoice(ctx context.Context, customerID, invoi
 	}
 	amount := inv.BalanceDueCents()
 	// The gateway's keys are account-wide, so prefix the invoice: one key reused on two invoices must not replay the first charge.
-	chargeKey := fmt.Sprintf("invoice-%d-%s", invoiceID, key)
+	// The amount is in the key too: after a partial payment the retry asks for less, and the gateway rejects a changed amount under one key.
+	chargeKey := fmt.Sprintf("invoice-%d-%d-%s", invoiceID, amount, key)
 	ref, err := s.gw.Charge(ctx, gid, cardID, amount, chargeKey)
 	if err != nil {
+		if !errors.Is(err, model.ErrPaymentFailed) {
+			// A timeout may have charged the card anyway; a retry with the same key finds out, and staff can look the key up.
+			slog.ErrorContext(ctx, "card charge outcome unknown", "charge_key", chargeKey, "err", err)
+		}
 		return model.BillingDocument{}, fmt.Errorf("charge card: %w", err)
 	}
 	doc, err := s.invoices.RecordPayment(ctx, customerID, invoiceID, amount, key,

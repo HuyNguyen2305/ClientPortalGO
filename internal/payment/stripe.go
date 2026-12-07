@@ -91,7 +91,7 @@ func (s *Stripe) CreateSetupIntent(ctx context.Context, gatewayCustomerID string
 	return out.ClientSecret, err
 }
 
-// ListCards returns the customer's cards. shortcut: first page only (Stripe's default 10 cards), page with starting_after when a customer needs more.
+// ListCards returns the customer's cards. shortcut: first 100 only, page with starting_after when a customer needs more.
 func (s *Stripe) ListCards(ctx context.Context, gatewayCustomerID string) ([]model.Card, error) {
 	var out struct {
 		Data []struct {
@@ -104,7 +104,7 @@ func (s *Stripe) ListCards(ctx context.Context, gatewayCustomerID string) ([]mod
 			} `json:"card"`
 		} `json:"data"`
 	}
-	if err := s.do(ctx, http.MethodGet, "/v1/payment_methods", url.Values{"customer": {gatewayCustomerID}, "type": {"card"}}, "", &out); err != nil {
+	if err := s.do(ctx, http.MethodGet, "/v1/payment_methods", url.Values{"customer": {gatewayCustomerID}, "type": {"card"}, "limit": {"100"}}, "", &out); err != nil {
 		return nil, err
 	}
 	cards := make([]model.Card, 0, len(out.Data))
@@ -140,10 +140,32 @@ func (s *Stripe) Charge(ctx context.Context, gatewayCustomerID, cardID string, a
 	if out.Status != "succeeded" {
 		return "", fmt.Errorf("%w: payment is %s", model.ErrPaymentFailed, out.Status)
 	}
+	// A retry under the same key replays the first answer even if that charge was refunded since, so read the
+	// intent fresh. shortcut: one extra call per charge, fine at this volume.
+	var fresh struct {
+		LatestCharge *struct {
+			AmountRefunded int64 `json:"amount_refunded"`
+		} `json:"latest_charge"`
+	}
+	if err := s.do(ctx, http.MethodGet, "/v1/payment_intents/"+url.PathEscape(out.ID), url.Values{"expand[]": {"latest_charge"}}, "", &fresh); err != nil {
+		return "", err
+	}
+	if fresh.LatestCharge != nil && fresh.LatestCharge.AmountRefunded > 0 {
+		return "", fmt.Errorf("%w: this charge was already refunded, pay again with a new key", model.ErrPaymentFailed)
+	}
 	return out.ID, nil
 }
 
-// Refund gives back the whole payment intent ref.
+// Refund gives back the whole payment intent ref. A refund that failed is an error; one still pending is on its way.
 func (s *Stripe) Refund(ctx context.Context, ref, key string) error {
-	return s.do(ctx, http.MethodPost, "/v1/refunds", url.Values{"payment_intent": {ref}}, "refund-"+key, &struct{}{})
+	var out struct {
+		Status string `json:"status"`
+	}
+	if err := s.do(ctx, http.MethodPost, "/v1/refunds", url.Values{"payment_intent": {ref}}, "refund-"+key, &out); err != nil {
+		return err
+	}
+	if out.Status != "succeeded" && out.Status != "pending" {
+		return fmt.Errorf("stripe refund of %s is %s", ref, out.Status)
+	}
+	return nil
 }
