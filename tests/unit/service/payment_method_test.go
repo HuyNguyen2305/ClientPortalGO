@@ -131,14 +131,14 @@ func TestPaymentMethodService_PayInvoice(t *testing.T) {
 				gw.EXPECT().ListCards(mock.Anything, "cus_1").Return(tt.cards, nil)
 			}
 			if tt.charges {
-				gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), "invoice-9-key-1").Return(tt.chargeErr)
+				gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), "invoice-9-key-1").Return("pi_1", tt.chargeErr)
 			}
 			if tt.books {
 				inv.EXPECT().RecordPayment(mock.Anything, int64(3), int64(9), int64(5000), "key-1", visa4242).
 					Return(model.BillingDocument{ID: 9}, tt.bookErr)
 			}
 			if tt.bookErr != nil { // the customer's money goes back when the payment cannot be booked
-				gw.EXPECT().Refund(mock.Anything, "invoice-9-key-1").Return(nil)
+				gw.EXPECT().Refund(mock.Anything, "pi_1", "invoice-9-key-1").Return(nil)
 			}
 			_, err := service.NewPaymentMethodService(links, gw, inv).PayInvoice(context.Background(), 3, 9, "pm_1", "key-1")
 			if tt.wantErr != nil {
@@ -157,11 +157,11 @@ func TestPaymentMethodService_PayInvoice_RefundFailureIsReportedWithItsKey(t *te
 	inv.EXPECT().PaymentRecorded(mock.Anything, int64(3), int64(9), "key-1").Return(false, nil)
 	links.EXPECT().StripeID(mock.Anything, int64(3)).Return("cus_1", nil)
 	gw.EXPECT().ListCards(mock.Anything, "cus_1").Return([]model.Card{{ID: "pm_1", Brand: "visa", Last4: "4242"}}, nil)
-	gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), "invoice-9-key-1").Return(nil)
+	gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), "invoice-9-key-1").Return("pi_1", nil)
 	inv.EXPECT().RecordPayment(mock.Anything, int64(3), int64(9), int64(5000), "key-1", visa4242).
 		Return(model.BillingDocument{}, model.ErrConflict)
 	refundErr := errors.New("gateway down")
-	gw.EXPECT().Refund(mock.Anything, "invoice-9-key-1").Return(refundErr)
+	gw.EXPECT().Refund(mock.Anything, "pi_1", "invoice-9-key-1").Return(refundErr)
 
 	_, err := service.NewPaymentMethodService(links, gw, inv).PayInvoice(context.Background(), 3, 9, "pm_1", "key-1")
 	assert.ErrorIs(t, err, model.ErrConflict)
@@ -177,7 +177,7 @@ func TestPaymentMethodService_PayInvoice_SameKeyOnTwoInvoicesChargesWithDifferen
 		open := model.BillingDocument{ID: id, Status: model.StatusOpen, TotalCents: 5000}
 		inv.EXPECT().Get(mock.Anything, int64(3), model.ParentInvoice, id).Return(open, nil)
 		inv.EXPECT().PaymentRecorded(mock.Anything, int64(3), id, "key-1").Return(false, nil)
-		gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), fmt.Sprintf("invoice-%d-key-1", id)).Return(nil)
+		gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), fmt.Sprintf("invoice-%d-key-1", id)).Return("pi_1", nil)
 		inv.EXPECT().RecordPayment(mock.Anything, int64(3), id, int64(5000), "key-1", visa4242).Return(open, nil)
 	}
 	svc := service.NewPaymentMethodService(links, gw, inv)

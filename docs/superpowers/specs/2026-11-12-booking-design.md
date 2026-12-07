@@ -277,8 +277,9 @@ Migration 000017 adds `payments.method` (`cash`, `check`, `card`, `other`; defau
 cards, `card_brand` and `card_last4`, for reports. `POST /invoices/:id/payments` accepts
 `cash`, `check` or `other`; a card payment goes through `POST /invoices/:id/pay`, which knows the card.
 
-The saved-card routes (`/payment-methods`, `/invoices/:id/pay`) are **off until a gateway adapter is wired**:
-`cmd/api` passes no `PaymentGateway`, so nothing in this section runs in production yet. When a charge
+The saved-card routes (`/payment-methods`, `/invoices/:id/pay`) are **off unless `STRIPE_API_KEY` is set**:
+with the key, `cmd/api` wires `internal/payment.Stripe` (Stripe's REST API, US dollars, no webhooks); without it
+`cmd/api` passes no `PaymentGateway`. `Charge` returns the PaymentIntent id, which `Refund` needs. When a charge
 succeeds but the payment cannot be booked, `PayInvoice` refunds the charge (`PaymentGateway.Refund`); a failed
 refund is returned with the charge key and logged, for staff to settle by hand.
 

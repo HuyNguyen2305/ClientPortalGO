@@ -48,20 +48,29 @@ func (_m *MockPaymentGateway) EXPECT() *MockPaymentGateway_Expecter {
 }
 
 // Charge provides a mock function for the type MockPaymentGateway
-func (_mock *MockPaymentGateway) Charge(ctx context.Context, gatewayCustomerID string, cardID string, amountCents int64, key string) error {
+func (_mock *MockPaymentGateway) Charge(ctx context.Context, gatewayCustomerID string, cardID string, amountCents int64, key string) (string, error) {
 	ret := _mock.Called(ctx, gatewayCustomerID, cardID, amountCents, key)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Charge")
 	}
 
-	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int64, string) error); ok {
+	var r0 string
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int64, string) (string, error)); ok {
+		return returnFunc(ctx, gatewayCustomerID, cardID, amountCents, key)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int64, string) string); ok {
 		r0 = returnFunc(ctx, gatewayCustomerID, cardID, amountCents, key)
 	} else {
-		r0 = ret.Error(0)
+		r0 = ret.Get(0).(string)
 	}
-	return r0
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, string, int64, string) error); ok {
+		r1 = returnFunc(ctx, gatewayCustomerID, cardID, amountCents, key)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
 }
 
 // MockPaymentGateway_Charge_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Charge'
@@ -112,12 +121,12 @@ func (_c *MockPaymentGateway_Charge_Call) Run(run func(ctx context.Context, gate
 	return _c
 }
 
-func (_c *MockPaymentGateway_Charge_Call) Return(err error) *MockPaymentGateway_Charge_Call {
-	_c.Call.Return(err)
+func (_c *MockPaymentGateway_Charge_Call) Return(ref string, err error) *MockPaymentGateway_Charge_Call {
+	_c.Call.Return(ref, err)
 	return _c
 }
 
-func (_c *MockPaymentGateway_Charge_Call) RunAndReturn(run func(ctx context.Context, gatewayCustomerID string, cardID string, amountCents int64, key string) error) *MockPaymentGateway_Charge_Call {
+func (_c *MockPaymentGateway_Charge_Call) RunAndReturn(run func(ctx context.Context, gatewayCustomerID string, cardID string, amountCents int64, key string) (string, error)) *MockPaymentGateway_Charge_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -380,16 +389,16 @@ func (_c *MockPaymentGateway_ListCards_Call) RunAndReturn(run func(ctx context.C
 }
 
 // Refund provides a mock function for the type MockPaymentGateway
-func (_mock *MockPaymentGateway) Refund(ctx context.Context, key string) error {
-	ret := _mock.Called(ctx, key)
+func (_mock *MockPaymentGateway) Refund(ctx context.Context, ref string, key string) error {
+	ret := _mock.Called(ctx, ref, key)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Refund")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string) error); ok {
-		r0 = returnFunc(ctx, key)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string) error); ok {
+		r0 = returnFunc(ctx, ref, key)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -403,12 +412,13 @@ type MockPaymentGateway_Refund_Call struct {
 
 // Refund is a helper method to define mock.On call
 //   - ctx context.Context
+//   - ref string
 //   - key string
-func (_e *MockPaymentGateway_Expecter) Refund(ctx any, key any) *MockPaymentGateway_Refund_Call {
-	return &MockPaymentGateway_Refund_Call{Call: _e.mock.On("Refund", ctx, key)}
+func (_e *MockPaymentGateway_Expecter) Refund(ctx any, ref any, key any) *MockPaymentGateway_Refund_Call {
+	return &MockPaymentGateway_Refund_Call{Call: _e.mock.On("Refund", ctx, ref, key)}
 }
 
-func (_c *MockPaymentGateway_Refund_Call) Run(run func(ctx context.Context, key string)) *MockPaymentGateway_Refund_Call {
+func (_c *MockPaymentGateway_Refund_Call) Run(run func(ctx context.Context, ref string, key string)) *MockPaymentGateway_Refund_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -418,9 +428,14 @@ func (_c *MockPaymentGateway_Refund_Call) Run(run func(ctx context.Context, key 
 		if args[1] != nil {
 			arg1 = args[1].(string)
 		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -431,7 +446,7 @@ func (_c *MockPaymentGateway_Refund_Call) Return(err error) *MockPaymentGateway_
 	return _c
 }
 
-func (_c *MockPaymentGateway_Refund_Call) RunAndReturn(run func(ctx context.Context, key string) error) *MockPaymentGateway_Refund_Call {
+func (_c *MockPaymentGateway_Refund_Call) RunAndReturn(run func(ctx context.Context, ref string, key string) error) *MockPaymentGateway_Refund_Call {
 	_c.Call.Return(run)
 	return _c
 }

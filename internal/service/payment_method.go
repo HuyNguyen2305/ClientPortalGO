@@ -16,11 +16,12 @@ type PaymentGateway interface {
 	CreateSetupIntent(ctx context.Context, gatewayCustomerID string) (clientSecret string, err error)
 	ListCards(ctx context.Context, gatewayCustomerID string) ([]model.Card, error)
 	DetachCard(ctx context.Context, cardID string) error
-	// Charge takes amountCents off the saved card at once, with no customer present. Idempotent per key.
+	// Charge takes amountCents off the saved card at once, with no customer present, and returns the gateway's
+	// reference for the charge. Idempotent per key: a retry returns the same reference.
 	// A decline, or a card that needs extra bank confirmation, is model.ErrPaymentFailed.
-	Charge(ctx context.Context, gatewayCustomerID, cardID string, amountCents int64, key string) error
-	// Refund gives back in full the charge made under key (the same key Charge got). Idempotent per key.
-	Refund(ctx context.Context, key string) error
+	Charge(ctx context.Context, gatewayCustomerID, cardID string, amountCents int64, key string) (ref string, err error)
+	// Refund gives back in full the charge ref that Charge returned for key. Idempotent per key.
+	Refund(ctx context.Context, ref, key string) error
 }
 
 // InvoiceBooker is the invoice side of paying: *BillingDocumentService satisfies it.
@@ -143,14 +144,15 @@ func (s *PaymentMethodService) PayInvoice(ctx context.Context, customerID, invoi
 	amount := inv.BalanceDueCents()
 	// The gateway's keys are account-wide, so prefix the invoice: one key reused on two invoices must not replay the first charge.
 	chargeKey := fmt.Sprintf("invoice-%d-%s", invoiceID, key)
-	if err := s.gw.Charge(ctx, gid, cardID, amount, chargeKey); err != nil {
+	ref, err := s.gw.Charge(ctx, gid, cardID, amount, chargeKey)
+	if err != nil {
 		return model.BillingDocument{}, fmt.Errorf("charge card: %w", err)
 	}
 	doc, err := s.invoices.RecordPayment(ctx, customerID, invoiceID, amount, key,
 		model.PaymentSource{Method: model.MethodCard, CardBrand: card.Brand, CardLast4: card.Last4})
 	if err != nil {
 		// Use a context that outlives a cancelled request: the money must go back even if the client hung up.
-		if rerr := s.gw.Refund(context.WithoutCancel(ctx), chargeKey); rerr != nil {
+		if rerr := s.gw.Refund(context.WithoutCancel(ctx), ref, chargeKey); rerr != nil {
 			slog.ErrorContext(ctx, "card charged, payment not booked and refund failed", "charge_key", chargeKey, "err", rerr)
 			return model.BillingDocument{}, fmt.Errorf("card charged but payment not booked and refund failed (key %s): %w",
 				chargeKey, errors.Join(err, rerr))

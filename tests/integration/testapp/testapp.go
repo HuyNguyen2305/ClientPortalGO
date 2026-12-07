@@ -96,19 +96,19 @@ type FakeGateway struct {
 	Decline bool                    // makes every new charge fail
 }
 
-func (g *FakeGateway) Charge(_ context.Context, _, _ string, amountCents int64, key string) error {
+func (g *FakeGateway) Charge(_ context.Context, _, _ string, amountCents int64, key string) (string, error) {
 	if _, seen := g.Charges[key]; seen {
-		return nil
+		return "pi_" + key, nil
 	}
 	if g.Decline {
-		return fmt.Errorf("%w: card declined", model.ErrPaymentFailed)
+		return "", fmt.Errorf("%w: card declined", model.ErrPaymentFailed)
 	}
 	g.Charges[key] = amountCents
-	return nil
+	return "pi_" + key, nil
 }
 
 // Refund takes the charge back, so Charges holds only what the customer still paid.
-func (g *FakeGateway) Refund(_ context.Context, key string) error {
+func (g *FakeGateway) Refund(_ context.Context, _, key string) error {
 	delete(g.Charges, key)
 	return nil
 }
