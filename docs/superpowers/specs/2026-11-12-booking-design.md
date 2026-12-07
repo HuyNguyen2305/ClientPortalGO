@@ -304,5 +304,6 @@ ReportsGO reads this database through the `reports` schema (migrations 000018 an
 
 `payments (paid_at)` and `bookings (starts_at)` are indexed for date-range reports. The role is created once per
 database by an operator, with a password that never enters git:
-`psql "$DATABASE_URL" -v pw='...' -f seeds/reports_role.sql`. It can read `reports` and nothing in `public`; views added
+opening `seeds/reports_role.sql` in pgAdmin's Query Tool on the portal's database, replacing `CHANGE_ME` with a
+password (do not commit it) and running it. It can read `reports` and nothing in `public`; views added
 later are readable without rerunning the script.

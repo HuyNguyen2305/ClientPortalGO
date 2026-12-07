@@ -4,6 +4,8 @@ package migrations_test
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -143,6 +145,52 @@ func TestReportsViews(t *testing.T) {
 		var n int
 		require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM reports.payments`).Scan(&n))
 		assert.Equal(t, 2, n)
+		require.NoError(t, conn.QueryRow(ctx, `SELECT one FROM reports.later`).Scan(&n))
+		_, err = conn.Exec(ctx, `SELECT 1 FROM customers`)
+		assert.Equal(t, "42501", pgCode(t, err))
+	})
+}
+
+func TestReportsRoleScript(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	script, err := os.ReadFile("../../../seeds/reports_role.sql")
+	require.NoError(t, err)
+
+	t.Run("refuses to run with the placeholder password", func(t *testing.T) {
+		_, err := pool.Exec(ctx, strings.ReplaceAll(string(script), "reports_ro", "reports_ro_script_test"))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "set a password")
+	})
+
+	t.Run("creates a role that reads reports and nothing else", func(t *testing.T) {
+		// Roles belong to the server, so a throwaway name keeps the real reports_ro untouched.
+		role := "reports_ro_script_test"
+		sql := strings.ReplaceAll(string(script), "reports_ro", role)
+		sql = strings.Replace(sql, ":= 'CHANGE_ME'", ":= 'a-test-password-1'", 1)
+		t.Cleanup(func() {
+			_, _ = pool.Exec(context.Background(), `DROP OWNED BY `+role)
+			_, _ = pool.Exec(context.Background(), `DROP ROLE IF EXISTS `+role)
+		})
+		_, err := pool.Exec(ctx, sql)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, sql) // a rerun is fine
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `CREATE VIEW reports.later AS SELECT 1 AS one`)
+		require.NoError(t, err)
+
+		var canLogin bool
+		require.NoError(t, pool.QueryRow(ctx, `SELECT rolcanlogin FROM pg_roles WHERE rolname = $1`, role).Scan(&canLogin))
+		assert.True(t, canLogin)
+
+		conn, err := pool.Acquire(ctx)
+		require.NoError(t, err)
+		defer conn.Release()
+		_, err = conn.Exec(ctx, `SET ROLE `+role)
+		require.NoError(t, err)
+		defer func() { _, _ = conn.Exec(ctx, `RESET ROLE`) }()
+		var n int
+		require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM reports.payments`).Scan(&n))
 		require.NoError(t, conn.QueryRow(ctx, `SELECT one FROM reports.later`).Scan(&n))
 		_, err = conn.Exec(ctx, `SELECT 1 FROM customers`)
 		assert.Equal(t, "42501", pgCode(t, err))
