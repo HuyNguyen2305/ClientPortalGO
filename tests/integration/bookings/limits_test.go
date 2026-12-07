@@ -220,3 +220,30 @@ func TestCancelWaitsForAStartInFlight(t *testing.T) {
 		`SELECT status FROM billing_documents WHERE id = $1`, r.booking.Estimate.ID).Scan(&status))
 	assert.Equal(t, "open", status)
 }
+
+// Two cancels of one booking at once: the second waits on the estimate lock, then finds it declined.
+// Run without that lock and both could pass the checks, or the loser could be told the work had started.
+func TestDoubleCancelRacingAnswersOneOKOneConflict(t *testing.T) {
+	w := newWorld(t)
+	first, _ := testapp.Hours.BookableRange(time.Now())
+	for round := range 20 {
+		customer, location := newCustomer(t, w.app, fmt.Sprintf("Double %d", round))
+		rec := w.app.Do(t, http.MethodPost, "/api/v1/bookings", customer, map[string]any{
+			"service_id": w.service.ID, "location_id": location,
+			"date": first.AddDate(0, 0, 1+round).Format(time.DateOnly), "time": "09:00",
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		b := testapp.Decode[dto.BookingResponse](t, rec)
+
+		codes := parallel(2, func(int) int {
+			return w.app.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/bookings/%d/cancel", b.ID), customer, nil).Code
+		})
+		assert.Equal(t, 1, count(codes, http.StatusOK), "round %d: %v", round, codes)
+		assert.Equal(t, 1, count(codes, http.StatusConflict), "round %d: %v", round, codes)
+
+		var estimate string
+		require.NoError(t, w.app.Pool.QueryRow(t.Context(),
+			`SELECT status FROM billing_documents WHERE id = $1`, b.Estimate.ID).Scan(&estimate))
+		assert.Equal(t, "declined", estimate, "round %d", round)
+	}
+}
