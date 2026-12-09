@@ -15,6 +15,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,6 +29,7 @@ import (
 	"clientportal/internal/app"
 	"clientportal/internal/config"
 	"clientportal/internal/model"
+	"clientportal/internal/recurringjob"
 	"clientportal/internal/service"
 	"clientportal/tests/integration/testdb"
 )
@@ -37,7 +41,13 @@ type App struct {
 	Gateway *FakeGateway
 	Mailer  *FakeMailer
 	Jobs    *service.BookingService // its GenerateDue is what the ticker in main calls
+	// RJ is the RecurringJob_Go tenant schema (named RJSchema) inside the same throwaway database; nil unless
+	// the app came from NewWithRecurringJob.
+	RJ *pgxpool.Pool
 }
+
+// RJSchema is the RecurringJob_Go tenant schema NewWithRecurringJob creates.
+const RJSchema = "rj"
 
 // Mail is one email the fake mailer was asked to send.
 type Mail struct{ To, Subject, Body string }
@@ -78,7 +88,13 @@ var Hours = func() model.Hours {
 }()
 
 // New starts the API on a fresh, migrated database.
-func New(t *testing.T) *App {
+func New(t *testing.T) *App { return build(t, "") }
+
+// NewWithRecurringJob is New plus a RecurringJob_Go tenant schema built from the SQL files in migrationsDir (that
+// repo's migrations folder), with the sync switched on.
+func NewWithRecurringJob(t *testing.T, migrationsDir string) *App { return build(t, migrationsDir) }
+
+func build(t *testing.T, rjMigrations string) *App {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	pool := testdb.New(t)
@@ -86,7 +102,51 @@ func New(t *testing.T) *App {
 	cfg := config.Config{AdminAPIKey: AdminKey, QueryTimeout: 5 * time.Second, SessionTTL: time.Hour, ResetURLBase: ResetURL, Hours: Hours, MaxLiveBookings: 3}
 	gw := &FakeGateway{Cards: map[string][]model.Card{}, Charges: map[string]int64{}}
 	mailer := &FakeMailer{}
-	return &App{Handler: app.New(pool, cfg, log, gw, mailer), Pool: pool, Gateway: gw, Mailer: mailer, Jobs: app.NewBookings(pool, cfg, mailer)}
+	a := &App{Pool: pool, Gateway: gw, Mailer: mailer, Jobs: app.NewBookings(pool, cfg, mailer)}
+	var rj *recurringjob.Client
+	if rjMigrations != "" {
+		createRecurringJobSchema(t, pool, rjMigrations)
+		var err error
+		if a.RJ, err = recurringjob.Dial(t.Context(), pool.Config().ConnString(), RJSchema, 2); err != nil {
+			t.Fatalf("dial recurringjob: %v", err)
+		}
+		t.Cleanup(a.RJ.Close)
+		rj = recurringjob.New(a.RJ, pool, Hours.Loc, cfg.QueryTimeout)
+	}
+	a.Handler = app.New(pool, cfg, log, gw, mailer, rj)
+	return a
+}
+
+// createRecurringJobSchema applies RecurringJob_Go's migrations, in file order, into the schema RJSchema.
+func createRecurringJobSchema(t *testing.T, pool *pgxpool.Pool, dir string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no RecurringJob_Go migrations in %s: %v", dir, err)
+	}
+	sort.Strings(files)
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	for _, q := range []string{"CREATE SCHEMA " + RJSchema, "SET LOCAL search_path TO " + RJSchema + ", public"} {
+		if _, err := tx.Exec(t.Context(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	for _, f := range files {
+		sql, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		if _, err := tx.Exec(t.Context(), string(sql)); err != nil {
+			t.Fatalf("apply %s: %v", filepath.Base(f), err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
 }
 
 // FakeGateway is an in-memory payment gateway: no network, no Stripe key.

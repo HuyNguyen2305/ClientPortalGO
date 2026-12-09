@@ -1,0 +1,35 @@
+package service
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"clientportal/internal/model"
+)
+
+// RecurringJobSync mirrors portal bookings and payments into RecurringJob_Go. It is optional: a nil value skips it.
+type RecurringJobSync interface {
+	BookingCreated(ctx context.Context, b model.Booking) error
+	SeriesCreated(ctx context.Context, seriesID, customerID, locationID int64, svc model.Service, first time.Time) error
+	SeriesEnded(ctx context.Context, seriesID int64, today time.Time) error
+	EstimateCancelled(ctx context.Context, estimateID int64) error
+	InvoicePaid(ctx context.Context, invoiceID int64) error
+}
+
+// VisitLister reads a customer's jobs back from RecurringJob_Go.
+type VisitLister interface {
+	Visits(ctx context.Context, customerID int64) ([]model.Visit, error)
+}
+
+// mirror runs one sync step after the portal transaction committed. The two databases share no transaction, so a
+// failure is logged and never fails the portal action.
+// shortcut: best-effort with no retry or outbox; add an outbox table if the two sides drift apart.
+func mirror(ctx context.Context, sync RecurringJobSync, what string, fn func(RecurringJobSync) error) {
+	if sync == nil {
+		return
+	}
+	if err := fn(sync); err != nil {
+		slog.WarnContext(ctx, "recurringjob sync failed", "step", what, "err", err)
+	}
+}

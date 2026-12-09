@@ -11,18 +11,28 @@ import (
 
 	"clientportal/internal/config"
 	"clientportal/internal/handler"
+	"clientportal/internal/recurringjob"
 	"clientportal/internal/repository"
 	"clientportal/internal/service"
 )
 
-// New returns the HTTP handler for the whole API. gw may be nil, which switches the saved-cards routes off.
-func New(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger, gw service.PaymentGateway, mailer service.Mailer) http.Handler {
+// New returns the HTTP handler for the whole API. gw may be nil, which switches the saved-cards routes off;
+// rj may be nil, which leaves RecurringJob_Go unconnected.
+func New(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger, gw service.PaymentGateway, mailer service.Mailer, rj *recurringjob.Client) http.Handler {
 	queryTimeout := cfg.QueryTimeout
 	customers := repository.NewCustomers(pool, queryTimeout)
 	locations := repository.NewLocations(pool, queryTimeout)
 	documents := docRepo{repository.NewBillingDocuments(pool, queryTimeout)}
 	services := repository.NewServices(pool, queryTimeout)
 	invoices := service.NewBillingDocumentService(documents, locations, businessNow(cfg))
+	bookings := NewBookings(pool, cfg, mailer)
+	// A nil client stays a nil interface, so the services and routes see "not connected".
+	var visits service.VisitLister
+	if rj != nil {
+		invoices.WithRecurringJob(rj)
+		bookings.WithRecurringJob(rj)
+		visits = rj
+	}
 	var paymentMethods *service.PaymentMethodService
 	if gw != nil {
 		paymentMethods = service.NewPaymentMethodService(customers, gw, invoices)
@@ -36,7 +46,8 @@ func New(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger, gw service.Pay
 		Locations:      service.NewLocationService(locations),
 		Documents:      invoices,
 		Catalog:        service.NewCatalog(services),
-		Bookings:       NewBookings(pool, cfg, mailer),
+		Bookings:       bookings,
+		Visits:         visits,
 		PaymentMethods: paymentMethods,
 		TrustedProxies: cfg.TrustedProxies,
 	})

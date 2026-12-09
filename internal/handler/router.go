@@ -26,6 +26,8 @@ type Deps struct {
 	Bookings  *service.BookingService
 	// PaymentMethods is nil when Stripe is not configured.
 	PaymentMethods *service.PaymentMethodService
+	// Visits is nil when RecurringJob_Go is not connected.
+	Visits service.VisitLister
 	// TrustedProxies are the proxies whose X-Forwarded-For is believed; nil trusts none, so clients cannot fake their IP.
 	TrustedProxies []string
 }
@@ -135,6 +137,11 @@ func NewRouter(d Deps) *gin.Engine {
 		scoped.GET("/payment-methods", pm.list)
 		scoped.DELETE("/payment-methods/:id", pm.delete)
 		scoped.POST("/invoices/:id/pay", pm.payInvoice)
+	}
+
+	// Off until RecurringJob_Go is connected.
+	if d.Visits != nil {
+		scoped.GET("/visits", visitHandler{svc: d.Visits}.list)
 	}
 
 	return r

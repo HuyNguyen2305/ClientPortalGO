@@ -23,6 +23,7 @@ type BookingService struct {
 	hours    model.Hours
 	maxLive  int // upcoming live single bookings, and running series, one customer may hold
 	now      func() time.Time
+	sync     RecurringJobSync // nil when RecurringJob_Go is not connected
 }
 
 // NewBookingService returns a booking service; a customer may hold at most maxLive upcoming bookings and
@@ -31,6 +32,12 @@ func NewBookingService(docs BillingDocumentRepository, locs LocationRepository, 
 	people CustomerRepository, mailer Mailer, hours model.Hours, maxLive int, now func() time.Time) *BookingService {
 	return &BookingService{docs: docs, locs: locs, services: services, people: people, mailer: mailer,
 		hours: hours, maxLive: maxLive, now: now}
+}
+
+// WithRecurringJob mirrors bookings into RecurringJob_Go through sync and returns the service.
+func (s *BookingService) WithRecurringJob(sync RecurringJobSync) *BookingService {
+	s.sync = sync
+	return s
 }
 
 // Location is the business timezone; responses show booked times in it.
@@ -123,7 +130,11 @@ func (s *BookingService) Book(ctx context.Context, customerID int64, in model.Bo
 	if err != nil {
 		return model.Booking{}, fmt.Errorf("book: %w", err)
 	}
-	return s.Get(ctx, customerID, id)
+	b, err := s.Get(ctx, customerID, id)
+	if err == nil {
+		mirror(ctx, s.sync, "booking", func(r RecurringJobSync) error { return r.BookingCreated(ctx, b) })
+	}
+	return b, err
 }
 
 // createJob writes one estimate and the booking that points at it, copying the template's items.
@@ -207,6 +218,9 @@ func (s *BookingService) BookSeries(ctx context.Context, customerID int64, in mo
 	if err != nil {
 		return 0, fmt.Errorf("book series: %w", err)
 	}
+	mirror(ctx, s.sync, "series", func(r RecurringJobSync) error {
+		return r.SeriesCreated(ctx, id, customerID, in.LocationID, svc, first)
+	})
 	return id, nil
 }
 
@@ -216,6 +230,7 @@ func (s *BookingService) EndSeries(ctx context.Context, customerID, id int64) er
 	if err := s.docs.EndSeries(ctx, customerID, id); err != nil {
 		return fmt.Errorf("end series: %w", err)
 	}
+	mirror(ctx, s.sync, "end series", func(r RecurringJobSync) error { return r.SeriesEnded(ctx, id, s.now()) })
 	return nil
 }
 
@@ -337,6 +352,7 @@ func (s *BookingService) notifyMissed(ctx context.Context, customerID int64, nam
 // It works while the estimate is draft, open or accepted, but not once it became an invoice or staff
 // started the work. The status is set directly: the public /decline transition keeps `accepted` terminal.
 func (s *BookingService) Cancel(ctx context.Context, customerID, id int64) (model.Booking, error) {
+	var estimateID int64
 	err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
 		b, err := tx.GetBooking(ctx, customerID, id)
 		if err != nil {
@@ -378,11 +394,13 @@ func (s *BookingService) Cancel(ctx context.Context, customerID, id int64) (mode
 		if !cancelled {
 			return fmt.Errorf("%w: work on booking %d has already started", model.ErrConflict, id)
 		}
+		estimateID = est.ID
 		return tx.UpdateStatus(ctx, est.ID, model.StatusDeclined)
 	})
 	if err != nil {
 		return model.Booking{}, fmt.Errorf("cancel booking: %w", err)
 	}
+	mirror(ctx, s.sync, "cancel", func(r RecurringJobSync) error { return r.EstimateCancelled(ctx, estimateID) })
 	return s.Get(ctx, customerID, id)
 }
 

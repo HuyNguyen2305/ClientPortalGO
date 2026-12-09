@@ -1,0 +1,177 @@
+//go:build integration
+
+package recurringjob_test
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"clientportal/internal/dto"
+	"clientportal/tests/integration/testapp"
+)
+
+// migrations is the RecurringJob_Go repo's migrations folder, next to this one; RECURRINGJOB_MIGRATIONS overrides it.
+func migrations(t *testing.T) string {
+	t.Helper()
+	dir := os.Getenv("RECURRINGJOB_MIGRATIONS")
+	if dir == "" {
+		dir = filepath.Join("..", "..", "..", "..", "RecurringJob_Go", "migrations")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Skipf("RecurringJob_Go migrations not found (%s): set RECURRINGJOB_MIGRATIONS", dir)
+	}
+	return dir
+}
+
+type world struct {
+	app      *testapp.App
+	customer int64
+	location int64
+	service  dto.ServiceResponse
+	day      string
+}
+
+func newWorld(t *testing.T) world {
+	t.Helper()
+	app := testapp.NewWithRecurringJob(t, migrations(t))
+	rec := app.Do(t, http.MethodPost, "/api/v1/services", 0, map[string]any{"name": "Initial Service", "duration_minutes": 45, "price_cents": 9000})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	svc := testapp.Decode[dto.ServiceResponse](t, rec)
+	rec = app.Do(t, http.MethodPost, "/api/v1/customers", 0, map[string]any{"name": "William Saliba", "email": "ws@example.test"})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	c := testapp.Decode[dto.CustomerResponse](t, rec).ID
+	rec = app.Do(t, http.MethodPost, "/api/v1/locations", c, map[string]any{"street": "West Loop 1604 South", "city": "San Antonio", "state": "TX", "postal_code": "12341"})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	first, _ := testapp.Hours.BookableRange(time.Now())
+	return world{app: app, customer: c, location: testapp.Decode[dto.LocationResponse](t, rec).ID, service: svc, day: first.AddDate(0, 0, 1).Format(time.DateOnly)}
+}
+
+func (w world) book(t *testing.T, hhmm string) dto.BookingResponse {
+	t.Helper()
+	rec := w.app.Do(t, http.MethodPost, "/api/v1/bookings", w.customer, map[string]any{
+		"service_id": w.service.ID, "location_id": w.location, "date": w.day, "time": hhmm,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	return testapp.Decode[dto.BookingResponse](t, rec)
+}
+
+func (w world) visits(t *testing.T) []dto.VisitResponse {
+	t.Helper()
+	rec := w.app.Do(t, http.MethodGet, "/api/v1/visits", w.customer, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	return testapp.Decode[dto.Page[dto.VisitResponse]](t, rec).Data
+}
+
+// count runs a count query on the RecurringJob schema.
+func (w world) count(t *testing.T, query string, args ...any) int {
+	t.Helper()
+	var n int
+	require.NoError(t, w.app.RJ.QueryRow(t.Context(), query, args...).Scan(&n))
+	return n
+}
+
+func TestBookingBecomesAJob(t *testing.T) {
+	w := newWorld(t)
+	assert.Empty(t, w.visits(t), "nothing is mirrored before the first booking")
+
+	w.book(t, "09:30")
+
+	v := w.visits(t)
+	require.Len(t, v, 1)
+	assert.Equal(t, dto.VisitResponse{JobID: v[0].JobID, Service: "Initial Service", Date: w.day, Time: "09:30", Minutes: 45, Status: "unconfirmed"}, v[0])
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM customers WHERE name = 'William Saliba' AND email = 'ws@example.test'`))
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM locations WHERE address_line1 = 'West Loop 1604 South' AND city = 'San Antonio'`))
+
+	w.book(t, "11:00") // the customer, location and service type are reused, not copied again
+	assert.Len(t, w.visits(t), 2)
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM customers`))
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM service_types`))
+}
+
+func TestCancellingTheVisit(t *testing.T) {
+	w := newWorld(t)
+	b := w.book(t, "09:30")
+	jobID := w.visits(t)[0].JobID
+
+	// A draft invoice and a scheduled work order of the visit are cancelled with it.
+	_, err := w.app.RJ.Exec(t.Context(), `INSERT INTO customer_documents (type, status, customer_id, location_id, service_type_id, job_id, job_snapshot, occurrence_date)
+		SELECT 'invoice', 'draft', customer_id, location_id, service_type_id, id, '{}', date FROM jobs WHERE id = $1`, jobID)
+	require.NoError(t, err)
+	_, err = w.app.RJ.Exec(t.Context(), `INSERT INTO work_orders (status, job_id, occurrence_date, job_snapshot, customer_id, location_id, service_type_id)
+		SELECT 'scheduled', id, date, '{}', customer_id, location_id, service_type_id FROM jobs WHERE id = $1`, jobID)
+	require.NoError(t, err)
+
+	rec := w.app.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/bookings/%d/cancel", b.ID), w.customer, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	assert.Equal(t, "canceled", w.visits(t)[0].Status)
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM job_occurrences WHERE job_id = $1 AND status = 'canceled'`, jobID))
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM customer_documents WHERE job_id = $1 AND status = 'void'`, jobID))
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM work_orders WHERE job_id = $1 AND status = 'canceled'`, jobID))
+}
+
+func TestDecliningTheEstimateCancelsTheVisit(t *testing.T) {
+	w := newWorld(t)
+	b := w.book(t, "09:30")
+	rec := w.app.Do(t, http.MethodPost, fmt.Sprintf("/api/v1/estimates/%d/decline", b.Estimate.ID), w.customer, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "canceled", w.visits(t)[0].Status)
+}
+
+func TestPayingTheInvoiceMarksTheRecurringJobInvoicePaid(t *testing.T) {
+	w := newWorld(t)
+	b := w.book(t, "09:30")
+	jobID := w.visits(t)[0].JobID
+	// RecurringJob has issued its own invoice for the visit (the trigger numbers it when it is sent).
+	_, err := w.app.RJ.Exec(t.Context(), `INSERT INTO customer_documents (type, status, customer_id, location_id, service_type_id, job_id, job_snapshot, occurrence_date, sent_at)
+		SELECT 'invoice', 'sent', customer_id, location_id, service_type_id, id, '{}', date, now() FROM jobs WHERE id = $1`, jobID)
+	require.NoError(t, err)
+
+	est := fmt.Sprintf("/api/v1/estimates/%d", b.Estimate.ID)
+	require.Equal(t, http.StatusOK, w.app.Do(t, http.MethodPost, est+"/accept", w.customer, nil).Code)
+	rec := w.app.Do(t, http.MethodPost, est+"/convert", w.customer, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	inv := fmt.Sprintf("/api/v1/invoices/%d", testapp.Decode[dto.DocumentResponse](t, rec).ID)
+	require.Equal(t, http.StatusOK, w.app.Do(t, http.MethodPost, inv+"/send", w.customer, nil).Code)
+
+	rec = w.app.Do(t, http.MethodPost, inv+"/payments", w.customer, map[string]any{"amount_cents": 4000})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM customer_documents WHERE type = 'invoice' AND status = 'sent'`), "a part payment leaves it sent")
+
+	rec = w.app.Do(t, http.MethodPost, inv+"/payments", w.customer, map[string]any{"amount_cents": 5000})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM customer_documents WHERE type = 'invoice' AND status = 'paid' AND paid_at IS NOT NULL`))
+}
+
+func TestASeriesIsOneRepeatingJob(t *testing.T) {
+	w := newWorld(t)
+	rec := w.app.Do(t, http.MethodPost, "/api/v1/services", 0, map[string]any{
+		"name": "Weekly Service", "duration_minutes": 30, "price_cents": 4500, "repeat": map[string]any{"unit": "weekly", "every": 1},
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	weekly := testapp.Decode[dto.ServiceResponse](t, rec)
+	rec = w.app.Do(t, http.MethodPost, "/api/v1/booking-series", w.customer, map[string]any{
+		"service_id": weekly.ID, "location_id": w.location, "date": w.day, "time": "09:00",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	series := testapp.Decode[dto.SeriesResponse](t, rec)
+
+	v := w.visits(t)
+	require.Len(t, v, 1)
+	assert.True(t, v[0].Recurring)
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM jobs WHERE recurrence ->> 'frequency' = 'weekly' AND recurrence ->> 'endsType' = 'never'`))
+
+	// Placing the series' jobs adds no RecurringJob jobs: they are the series job's visits.
+	require.NoError(t, w.app.Jobs.GenerateDue(t.Context()))
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM jobs`))
+
+	require.Equal(t, http.StatusNoContent, w.app.Do(t, http.MethodDelete, fmt.Sprintf("/api/v1/booking-series/%d", series.ID), w.customer, nil).Code)
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM jobs WHERE recurrence ->> 'endsType' = 'on_date' AND recurrence ->> 'endsOnDate' >= to_char(date, 'YYYY-MM-DD')`))
+}
