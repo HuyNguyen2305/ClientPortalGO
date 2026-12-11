@@ -287,9 +287,10 @@ refund is returned with the charge key and logged, for staff to settle by hand.
 
 The portal can mirror its bookings into one RecurringJob_Go tenant schema. It is **off unless
 `RECURRINGJOB_DATABASE_URL` is set**; `RECURRINGJOB_SCHEMA` (a lowercase schema name) is then required, and
-`config.Load` rejects a missing or malformed one. With it, `cmd/api` dials a pool pinned to that schema
-(`recurringjob.Dial`) and passes `recurringjob.Client` to the services as `RecurringJobSync` and
-`VisitLister`; without it both are nil and every step is skipped.
+`config.Load` rejects a missing or malformed one, and a schema set without the URL. With it, `cmd/api` dials a pool
+pinned to that schema, and only that schema: there is no `public` fallback, so a wrong schema fails instead of
+touching the portal's own tables of the same name (`recurringjob.Dial`). `cmd/api` passes `recurringjob.Client` to
+the services as `RecurringJobSync` and `VisitLister`; without the URL both are nil and every step is skipped.
 
 - **Direct table writes, idempotent steps.** The two databases share no transaction, so each call is its own step.
   Migration 000020 adds `recurringjob_links` (`kind`, `local_id`, `remote_id` uuid) to map a portal customer,

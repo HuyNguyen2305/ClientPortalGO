@@ -105,6 +105,9 @@ func Load() (Config, error) {
 	if k := cfg.StripeAPIKey; k != "" && !strings.HasPrefix(k, "sk_") && !strings.HasPrefix(k, "rk_") {
 		return Config{}, errors.New("STRIPE_API_KEY must be a secret key starting with sk_ or rk_")
 	}
+	if cfg.RecurringJobURL == "" && cfg.RecurringJobSchema != "" { // a mistyped URL variable would leave the sync off silently
+		return Config{}, errors.New("RECURRINGJOB_DATABASE_URL is required when RECURRINGJOB_SCHEMA is set")
+	}
 	if cfg.RecurringJobURL != "" && !schemaName.MatchString(cfg.RecurringJobSchema) {
 		return Config{}, errors.New("RECURRINGJOB_SCHEMA must be a lowercase schema name when RECURRINGJOB_DATABASE_URL is set")
 	}

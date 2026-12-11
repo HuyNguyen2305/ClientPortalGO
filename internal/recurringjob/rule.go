@@ -2,6 +2,7 @@ package recurringjob
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -38,12 +39,12 @@ func RuleJSON(r model.Recurrence, first time.Time) ([]byte, error) {
 		if r.By == model.ByWeekday {
 			out.MonthlyRepeatBy = "day_of_week"
 		} else if first.Day() > 28 {
-			return nil, fmt.Errorf("a monthly series on day %d would differ in RecurringJob (it clamps short months)", first.Day())
+			return nil, fmt.Errorf("a monthly series cannot start on day %d of a month; pick day 1 to 28", first.Day())
 		}
 	case model.RepeatYearly:
 		out.Frequency, out.YearlyRepeatBy = "yearly", "day_of_year"
 		if first.Month() == time.February && first.Day() == 29 {
-			return nil, fmt.Errorf("a yearly series on 29 February would differ in RecurringJob (it clamps to 28 February)")
+			return nil, errors.New("a yearly series cannot start on 29 February")
 		}
 	default:
 		return nil, fmt.Errorf("recurrence unit %q has no RecurringJob rule", r.Unit)

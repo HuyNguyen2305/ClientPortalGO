@@ -69,7 +69,8 @@ func TestRuleJSONRefusesDaysRecurringJobWouldClamp(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := recurringjob.RuleJSON(tc.in, tc.first)
 			if tc.wantErr {
-				assert.Error(t, err)
+				assert.ErrorContains(t, err, "cannot start") // the customer sees this text in a 400
+				assert.NotContains(t, err.Error(), "RecurringJob")
 			} else {
 				assert.NoError(t, err)
 			}

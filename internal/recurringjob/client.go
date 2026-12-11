@@ -42,7 +42,8 @@ func New(rj *pgxpool.Pool, portal db.DBTX, loc *time.Location, timeout time.Dura
 	return &Client{rj: rj, begin: rj.Begin, portal: portal, loc: loc, timeout: timeout}
 }
 
-// Dial opens a pool whose search_path is the tenant schema, so the client's unqualified table names resolve there.
+// Dial opens a pool whose search_path is the tenant schema alone, so the client's unqualified table names resolve
+// there or fail; with public on the path a wrong schema would write to the portal's own tables of the same name.
 // schema must already be validated (config does it).
 func Dial(ctx context.Context, url, schema string, maxConns int32) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
@@ -50,7 +51,7 @@ func Dial(ctx context.Context, url, schema string, maxConns int32) (*pgxpool.Poo
 		return nil, fmt.Errorf("recurringjob: %w", err)
 	}
 	cfg.MaxConns = maxConns
-	cfg.ConnConfig.RuntimeParams["search_path"] = pgx.Identifier{schema}.Sanitize() + ", public"
+	cfg.ConnConfig.RuntimeParams["search_path"] = pgx.Identifier{schema}.Sanitize()
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("recurringjob: %w", err)
@@ -289,7 +290,16 @@ func (c *Client) InvoicePaid(ctx context.Context, invoiceID int64) error {
 	if err != nil {
 		return fmt.Errorf("recurringjob invoice paid: %w", err)
 	}
-	if tag.RowsAffected() == 0 { // not sent yet (or not created): staff will see it unpaid, so say so
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	// Nothing was sent. A retry on an invoice already marked paid is fine; otherwise staff will see it unpaid, so say so.
+	var paid bool
+	if err := c.rj.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_documents
+		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date = $2::date AND status = 'paid')`, job, date).Scan(&paid); err != nil {
+		return fmt.Errorf("recurringjob invoice paid: %w", err)
+	}
+	if !paid {
 		slog.WarnContext(ctx, "recurringjob has no sent invoice to mark paid", "portal_invoice", invoiceID, "job", job, "date", date)
 	}
 	return nil

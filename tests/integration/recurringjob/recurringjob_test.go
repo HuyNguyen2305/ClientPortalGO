@@ -3,7 +3,9 @@
 package recurringjob_test
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -267,8 +269,71 @@ func TestSeriesRecurringJobCannotRepeatIsRefused(t *testing.T) {
 		"service_id": monthly.ID, "location_id": w.location, "date": day.Format(time.DateOnly), "time": "09:00",
 	})
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "RecurringJob", "the customer is not told about the internal sync")
 	var n int
 	require.NoError(t, w.app.Pool.QueryRow(t.Context(), `SELECT count(*) FROM booking_series`).Scan(&n))
 	assert.Zero(t, n, "a refused series is not stored")
 	assert.Zero(t, w.count(t, `SELECT count(*) FROM jobs`))
+}
+
+// A wrong or unmigrated tenant schema must fail, not fall back to same-named tables in public (the portal's own).
+func TestDialDoesNotFallBackToPublic(t *testing.T) {
+	app := testapp.New(t)
+	pool, err := recurringjob.Dial(t.Context(), app.Pool.Config().ConnString(), "no_such_schema", 1)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	_, err = pool.Exec(t.Context(), `SELECT 1 FROM customers`)
+	assert.ErrorContains(t, err, "does not exist")
+}
+
+// warnings captures what the client logs at warn level for the rest of the test.
+func warnings(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+// A retry on an invoice RecurringJob already shows paid is not a problem; an invoice still in draft is, and is logged.
+func TestInvoicePaidWarnsOnlyWhenNothingWasMarkedPaid(t *testing.T) {
+	// convert books the visit's estimate into a portal invoice and returns that invoice's id.
+	convert := func(t *testing.T, w world) int64 {
+		b := w.book(t, "09:30")
+		est := fmt.Sprintf("/api/v1/estimates/%d", b.Estimate.ID)
+		require.Equal(t, http.StatusOK, w.app.Do(t, http.MethodPost, est+"/accept", w.customer, nil).Code)
+		rec := w.app.Do(t, http.MethodPost, est+"/convert", w.customer, nil)
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		return testapp.Decode[dto.DocumentResponse](t, rec).ID
+	}
+	// rjInvoice gives the visit's RecurringJob job an invoice in the given status.
+	rjInvoice := func(t *testing.T, w world, status string) {
+		_, err := w.app.RJ.Exec(t.Context(), `INSERT INTO customer_documents (type, status, customer_id, location_id, service_type_id, job_id, job_snapshot, occurrence_date, sent_at)
+			SELECT 'invoice', $1, customer_id, location_id, service_type_id, id, '{}', date, CASE WHEN $1 = 'draft' THEN NULL ELSE now() END FROM jobs`, status)
+		require.NoError(t, err)
+	}
+	client := func(w world) *recurringjob.Client {
+		return recurringjob.New(w.app.RJ, w.app.Pool, testapp.Hours.Loc, 5*time.Second)
+	}
+	const warning = "no sent invoice to mark paid"
+
+	t.Run("a retry on a paid invoice is quiet", func(t *testing.T) {
+		w := newWorld(t)
+		invoice := convert(t, w)
+		rjInvoice(t, w, "sent")
+		logs := warnings(t)
+		require.NoError(t, client(w).InvoicePaid(t.Context(), invoice))
+		require.NoError(t, client(w).InvoicePaid(t.Context(), invoice))
+		assert.NotContains(t, logs.String(), warning)
+		assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM customer_documents WHERE type = 'invoice' AND status = 'paid'`))
+	})
+	t.Run("a draft invoice is logged", func(t *testing.T) {
+		w := newWorld(t)
+		invoice := convert(t, w)
+		rjInvoice(t, w, "draft")
+		logs := warnings(t)
+		require.NoError(t, client(w).InvoicePaid(t.Context(), invoice))
+		assert.Contains(t, logs.String(), warning)
+	})
 }

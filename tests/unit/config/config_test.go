@@ -35,6 +35,7 @@ func TestLoad(t *testing.T) {
 		{"recurringjob sync", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj", "RECURRINGJOB_SCHEMA": "tenant_a"},
 			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, RecurringJobURL: "postgres://rj", RecurringJobSchema: "tenant_a", ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3}, false},
 		{"recurringjob url without schema", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj"}, config.Config{}, true},
+		{"recurringjob schema without url", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_SCHEMA": "tenant_a"}, config.Config{}, true},
 		{"recurringjob bad schema", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj", "RECURRINGJOB_SCHEMA": "a\"; drop"}, config.Config{}, true},
 		{"short admin key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": "change-me"}, config.Config{}, true},
 		{"production without mail key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "APP_ENV": "production"}, config.Config{}, true},
