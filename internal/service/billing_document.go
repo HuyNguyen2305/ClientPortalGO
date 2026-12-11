@@ -87,6 +87,13 @@ type BillingDocumentService struct {
 	docs BillingDocumentRepository
 	locs LocationRepository
 	now  func() time.Time
+	sync RecurringJobSync // nil when RecurringJob_Go is not connected
+}
+
+// WithRecurringJob mirrors cancelled visits and paid invoices into RecurringJob_Go through sync and returns the service.
+func (s *BillingDocumentService) WithRecurringJob(sync RecurringJobSync) *BillingDocumentService {
+	s.sync = sync
+	return s
 }
 
 // NewBillingDocumentService returns a billing document service; now dates converted invoices.
@@ -214,6 +221,7 @@ func (s *BillingDocumentService) Update(ctx context.Context, customerID int64, p
 
 // Transition moves a document to status `to` when the transition table allows it.
 func (s *BillingDocumentService) Transition(ctx context.Context, customerID int64, pt model.ParentType, id int64, to model.Status) (model.BillingDocument, error) {
+	var cancelledEstimate int64 // the estimate whose booking this transition cancelled
 	err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
 		doc, err := tx.GetForUpdate(ctx, customerID, pt, id)
 		if err != nil {
@@ -232,6 +240,9 @@ func (s *BillingDocumentService) Transition(ctx context.Context, customerID int6
 		// Declining the estimate a booking created cancels the visit and frees its slot.
 		if pt == model.ParentEstimate && to == model.StatusDeclined {
 			cancelled, err := tx.CancelBookingForEstimate(ctx, id)
+			if cancelled {
+				cancelledEstimate = id
+			}
 			if err != nil || cancelled {
 				return err
 			}
@@ -248,13 +259,21 @@ func (s *BillingDocumentService) Transition(ctx context.Context, customerID int6
 		}
 		// Voiding the invoice of a booked visit cancels the visit too and frees its slot.
 		if pt == model.ParentInvoice && to == model.StatusVoid && doc.ConvertedFromID != nil {
-			_, err := tx.CancelBookingForEstimate(ctx, *doc.ConvertedFromID)
+			cancelled, err := tx.CancelBookingForEstimate(ctx, *doc.ConvertedFromID)
+			if cancelled {
+				cancelledEstimate = *doc.ConvertedFromID
+			}
 			return err
 		}
 		return nil
 	})
 	if err != nil {
 		return model.BillingDocument{}, fmt.Errorf("%s %s: %w", to, pt, err)
+	}
+	if cancelledEstimate != 0 {
+		mirror(ctx, s.sync, "cancel", func(ctx context.Context, r RecurringJobSync) error {
+			return r.EstimateCancelled(ctx, cancelledEstimate)
+		})
 	}
 	return s.Get(ctx, customerID, pt, id)
 }
@@ -290,7 +309,11 @@ func (s *BillingDocumentService) RecordPayment(ctx context.Context, customerID, 
 	if err != nil {
 		return model.BillingDocument{}, fmt.Errorf("record payment: %w", err)
 	}
-	return s.Get(ctx, customerID, model.ParentInvoice, invoiceID)
+	doc, err := s.Get(ctx, customerID, model.ParentInvoice, invoiceID)
+	if err == nil && doc.Status == model.StatusPaid { // a retry on a paid invoice re-sends; the sync ignores it
+		mirror(ctx, s.sync, "invoice paid", func(ctx context.Context, r RecurringJobSync) error { return r.InvoicePaid(ctx, invoiceID) })
+	}
+	return doc, err
 }
 
 // PaymentRecorded reports whether one of the customer's invoices already has a payment under the key.

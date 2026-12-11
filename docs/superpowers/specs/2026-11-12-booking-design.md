@@ -283,6 +283,42 @@ with the key, `cmd/api` wires `internal/payment.Stripe` (Stripe's REST API, US d
 succeeds but the payment cannot be booked, `PayInvoice` refunds the charge (`PaymentGateway.Refund`); a failed
 refund is returned with the charge key and logged, for staff to settle by hand.
 
+## RecurringJob sync
+
+The portal can mirror its bookings into one RecurringJob_Go tenant schema. It is **off unless
+`RECURRINGJOB_DATABASE_URL` is set**; `RECURRINGJOB_SCHEMA` (a lowercase schema name) is then required, and
+`config.Load` rejects a missing or malformed one, and a schema set without the URL. With it, `cmd/api` dials a pool
+pinned to that schema, and only that schema: there is no `public` fallback, so a wrong schema fails instead of
+touching the portal's own tables of the same name (`recurringjob.Dial`). `cmd/api` passes `recurringjob.Client` to
+the services as `RecurringJobSync` and `VisitLister`; without the URL both are nil and every step is skipped.
+
+- **Direct table writes, idempotent steps.** The two databases share no transaction, so each call is its own step.
+  Migration 000020 adds `recurringjob_links` (`kind`, `local_id`, `remote_id` uuid) to map a portal customer,
+  location, service, booking or series to its RecurringJob row; `ensure` creates the row and the link on first use.
+- **What is mirrored:** a booking becomes an unconfirmed job (`BookingCreated`); a recurring series becomes one job
+  whose recurrence repeats it, and its bookings are that job's visits (`SeriesCreated`, `SeriesEnded`); a declined
+  or cancelled estimate cancels the visit's occurrence, unpaid invoices and unfinished work orders
+  (`EstimateCancelled`); a fully paid portal invoice marks the matching sent RecurringJob invoice paid
+  (`InvoicePaid`, a no-op when there is none).
+- **Best effort.** A sync step runs after the portal transaction commits; a failure is logged and never fails the
+  portal action. shortcut: no retry or outbox; add an outbox table if the two sides drift apart.
+- **`GET /visits`** (customer session; route exists only when connected) lists the customer's jobs from
+  RecurringJob, newest first, in the usual `{"data": [...]}` envelope but with no `next_cursor`. shortcut: the
+  newest 100 jobs, and a recurring job shows only its first date; expand occurrences and add a cursor when the
+  portal needs a calendar.
+- **Series it cannot repeat exactly are refused when booked** (`RecurringJobSync.CheckSeries`, a 400): a monthly
+  series on day 29-31 and a yearly one on 29 February, which RecurringJob clamps and the portal skips.
+- **Known limits:**
+  - Two first uses of a portal row that race both create a RecurringJob row; the link keeps one and both callers
+    use it, so jobs stay together, but the other row is left behind. A failure between creating a row and writing
+    its link does the same. Add an advisory lock or an outbox if staff ever trip over the leftovers.
+  - A payment made while the RecurringJob invoice is still a draft is only logged, never replayed.
+  - The RecurringJob customer, location and service rows are copied once, at first use; a later edit of the portal
+    row is not sent. Likewise a series' rule is copied at booking, so editing the service's repeat afterwards
+    changes the portal's jobs but not RecurringJob's rule.
+  - Ending a series ends its RecurringJob rule on the day of the last live booking the portal already placed, not
+    on today.
+
 ## Out of scope
 
 Rescheduling; several crews; per-weekday hours and holidays; admin authentication; technicians,

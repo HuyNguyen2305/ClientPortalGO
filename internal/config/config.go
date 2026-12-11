@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,10 @@ type Config struct {
 	MailFrom   string
 	// StripeAPIKey switches the saved-card and card-payment routes on; empty leaves them off.
 	StripeAPIKey string
+	// RecurringJobURL and RecurringJobSchema switch the RecurringJob_Go sync on: the database that holds
+	// its tenant schema, and the one schema to write to. Empty leaves the sync off.
+	RecurringJobURL    string
+	RecurringJobSchema string
 	// ResetURLBase is the front-end page a reset email links to; the token is appended as ?token=.
 	ResetURLBase string
 	// AppEnv is "production" or anything else; production refuses to start without a mail provider.
@@ -38,23 +43,28 @@ type Config struct {
 	MaxLiveBookings int
 }
 
+// schemaName is the pattern RecurringJob_Go accepts for a tenant schema.
+var schemaName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+
 // minAdminKeyLen rejects placeholder keys such as "change-me".
 const minAdminKeyLen = 32
 
 // Load reads the environment. An empty variable means "use the default".
 func Load() (Config, error) {
 	cfg := Config{
-		DatabaseURL:  os.Getenv("DATABASE_URL"),
-		AdminAPIKey:  os.Getenv("ADMIN_API_KEY"),
-		Port:         "8080",
-		DBMaxConns:   10,
-		QueryTimeout: 5 * time.Second,
-		SessionTTL:   30 * 24 * time.Hour,
-		MailAPIKey:   os.Getenv("MAIL_API_KEY"),
-		MailFrom:     os.Getenv("MAIL_FROM"),
-		StripeAPIKey: strings.TrimSpace(os.Getenv("STRIPE_API_KEY")),
-		ResetURLBase: envOr("RESET_URL_BASE", "http://localhost:3000/reset-password"),
-		AppEnv:       os.Getenv("APP_ENV"),
+		DatabaseURL:        os.Getenv("DATABASE_URL"),
+		AdminAPIKey:        os.Getenv("ADMIN_API_KEY"),
+		Port:               "8080",
+		DBMaxConns:         10,
+		QueryTimeout:       5 * time.Second,
+		SessionTTL:         30 * 24 * time.Hour,
+		MailAPIKey:         os.Getenv("MAIL_API_KEY"),
+		MailFrom:           os.Getenv("MAIL_FROM"),
+		StripeAPIKey:       strings.TrimSpace(os.Getenv("STRIPE_API_KEY")),
+		RecurringJobURL:    os.Getenv("RECURRINGJOB_DATABASE_URL"),
+		RecurringJobSchema: os.Getenv("RECURRINGJOB_SCHEMA"),
+		ResetURLBase:       envOr("RESET_URL_BASE", "http://localhost:3000/reset-password"),
+		AppEnv:             os.Getenv("APP_ENV"),
 	}
 	if v := os.Getenv("TRUSTED_PROXIES"); v != "" {
 		cfg.TrustedProxies = strings.Split(v, ",")
@@ -94,6 +104,12 @@ func Load() (Config, error) {
 	// A publishable key (pk_) or a typo would switch the routes on and fail only at the first card call.
 	if k := cfg.StripeAPIKey; k != "" && !strings.HasPrefix(k, "sk_") && !strings.HasPrefix(k, "rk_") {
 		return Config{}, errors.New("STRIPE_API_KEY must be a secret key starting with sk_ or rk_")
+	}
+	if cfg.RecurringJobURL == "" && cfg.RecurringJobSchema != "" { // a mistyped URL variable would leave the sync off silently
+		return Config{}, errors.New("RECURRINGJOB_DATABASE_URL is required when RECURRINGJOB_SCHEMA is set")
+	}
+	if cfg.RecurringJobURL != "" && !schemaName.MatchString(cfg.RecurringJobSchema) {
+		return Config{}, errors.New("RECURRINGJOB_SCHEMA must be a lowercase schema name when RECURRINGJOB_DATABASE_URL is set")
 	}
 	if v := os.Getenv("SESSION_TTL"); v != "" {
 		d, err := time.ParseDuration(v)

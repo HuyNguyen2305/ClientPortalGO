@@ -14,7 +14,7 @@ import (
 const adminKey = "0123456789abcdef0123456789abcdef" // the minimum length
 
 func TestLoad(t *testing.T) {
-	keys := []string{"DATABASE_URL", "ADMIN_API_KEY", "PORT", "DB_MAX_CONNS", "QUERY_TIMEOUT", "BOOKING_MAX_LIVE", "SESSION_TTL", "MAIL_API_KEY", "MAIL_FROM", "RESET_URL_BASE", "APP_ENV", "TRUSTED_PROXIES", "STRIPE_API_KEY"}
+	keys := []string{"DATABASE_URL", "ADMIN_API_KEY", "PORT", "DB_MAX_CONNS", "QUERY_TIMEOUT", "BOOKING_MAX_LIVE", "SESSION_TTL", "MAIL_API_KEY", "MAIL_FROM", "RESET_URL_BASE", "APP_ENV", "TRUSTED_PROXIES", "STRIPE_API_KEY", "RECURRINGJOB_DATABASE_URL", "RECURRINGJOB_SCHEMA"}
 	tests := []struct {
 		name    string
 		env     map[string]string
@@ -32,6 +32,11 @@ func TestLoad(t *testing.T) {
 		{"publishable stripe key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "pk_live_x"}, config.Config{}, true},
 		{"blank stripe key leaves the routes off", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "  "},
 			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3}, false},
+		{"recurringjob sync", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj", "RECURRINGJOB_SCHEMA": "tenant_a"},
+			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, RecurringJobURL: "postgres://rj", RecurringJobSchema: "tenant_a", ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3}, false},
+		{"recurringjob url without schema", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj"}, config.Config{}, true},
+		{"recurringjob schema without url", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_SCHEMA": "tenant_a"}, config.Config{}, true},
+		{"recurringjob bad schema", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj", "RECURRINGJOB_SCHEMA": "a\"; drop"}, config.Config{}, true},
 		{"short admin key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": "change-me"}, config.Config{}, true},
 		{"production without mail key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "APP_ENV": "production"}, config.Config{}, true},
 		{"production with mail key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "APP_ENV": "production", "MAIL_API_KEY": "re_1", "MAIL_FROM": "a@b.c"},
