@@ -283,6 +283,30 @@ with the key, `cmd/api` wires `internal/payment.Stripe` (Stripe's REST API, US d
 succeeds but the payment cannot be booked, `PayInvoice` refunds the charge (`PaymentGateway.Refund`); a failed
 refund is returned with the charge key and logged, for staff to settle by hand.
 
+## RecurringJob sync
+
+The portal can mirror its bookings into one RecurringJob_Go tenant schema. It is **off unless
+`RECURRINGJOB_DATABASE_URL` is set**; `RECURRINGJOB_SCHEMA` (a lowercase schema name) is then required, and
+`config.Load` rejects a missing or malformed one. With it, `cmd/api` dials a pool pinned to that schema
+(`recurringjob.Dial`) and passes `recurringjob.Client` to the services as `RecurringJobSync` and
+`VisitLister`; without it both are nil and every step is skipped.
+
+- **Direct table writes, idempotent steps.** The two databases share no transaction, so each call is its own step.
+  Migration 000018 adds `recurringjob_links` (`kind`, `local_id`, `remote_id` uuid) to map a portal customer,
+  location, service, booking or series to its RecurringJob row; `ensure` creates the row and the link on first use.
+- **What is mirrored:** a booking becomes an unconfirmed job (`BookingCreated`); a recurring series becomes one job
+  whose recurrence repeats it, and its bookings are that job's visits (`SeriesCreated`, `SeriesEnded`); a declined
+  or cancelled estimate cancels the visit's occurrence, unpaid invoices and unfinished work orders
+  (`EstimateCancelled`); a fully paid portal invoice marks the matching sent RecurringJob invoice paid
+  (`InvoicePaid`, a no-op when there is none).
+- **Best effort.** A sync step runs after the portal transaction commits; a failure is logged and never fails the
+  portal action. shortcut: no retry or outbox; add an outbox table if the two sides drift apart.
+- **`GET /visits`** (customer session; route exists only when connected) lists the customer's jobs from
+  RecurringJob, newest first. shortcut: the newest 100 jobs, and a recurring job shows only its first date; expand
+  occurrences when the portal needs a calendar.
+- **Known limit:** two concurrent first uses of the same portal row can both create a RecurringJob row, and the
+  loser's stays unlinked (harmless duplicate); add an advisory lock on the link if it ever matters.
+
 ## Out of scope
 
 Rescheduling; several crews; per-weekday hours and holidays; admin authentication; technicians,
