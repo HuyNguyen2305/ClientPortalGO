@@ -311,3 +311,23 @@ The portal can mirror its bookings into one RecurringJob_Go tenant schema. It is
 
 Rescheduling; several crews; per-weekday hours and holidays; admin authentication; technicians,
 travel time, reminders; work-order assignment, photos and checklists.
+
+## Reports
+
+ReportsGO reads this database through the `reports` schema (migrations 000018 and 000019), as the read-only role
+`reports_ro`. The views are plain, not materialized.
+
+| View | Holds |
+|---|---|
+| `customers` | id, account number, name, created_at, `location_count`, **email and phone** (readable by anyone with the role) |
+| `locations` | id, customer_id, address, created_at |
+| `services` | template fields: name, duration, price, status, repeat rule |
+| `booking_series` | a customer's recurring booking; `status` is `active` or `ended` |
+| `billing_documents` | invoices and estimates, with `balance_due_cents` |
+| `payments` | amount, method, card brand and last4, invoice number |
+| `work_orders` | status is `cancelled` when the booking was cancelled; service name, series and estimate ids |
+
+`payments (paid_at)` and `bookings (starts_at)` are indexed for date-range reports. The role is created once per
+database by an operator, with a password that never enters git:
+`psql "$DATABASE_URL" -v pw='...' -f seeds/reports_role.sql`. It can read `reports` and nothing in `public`; views added
+later are readable without rerunning the script.
