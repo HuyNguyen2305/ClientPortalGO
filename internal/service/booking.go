@@ -132,7 +132,7 @@ func (s *BookingService) Book(ctx context.Context, customerID int64, in model.Bo
 	}
 	b, err := s.Get(ctx, customerID, id)
 	if err == nil {
-		mirror(ctx, s.sync, "booking", func(r RecurringJobSync) error { return r.BookingCreated(ctx, b) })
+		mirror(ctx, s.sync, "booking", func(ctx context.Context, r RecurringJobSync) error { return r.BookingCreated(ctx, b) })
 	}
 	return b, err
 }
@@ -218,7 +218,7 @@ func (s *BookingService) BookSeries(ctx context.Context, customerID int64, in mo
 	if err != nil {
 		return 0, fmt.Errorf("book series: %w", err)
 	}
-	mirror(ctx, s.sync, "series", func(r RecurringJobSync) error {
+	mirror(ctx, s.sync, "series", func(ctx context.Context, r RecurringJobSync) error {
 		return r.SeriesCreated(ctx, id, customerID, in.LocationID, svc, first)
 	})
 	return id, nil
@@ -230,7 +230,7 @@ func (s *BookingService) EndSeries(ctx context.Context, customerID, id int64) er
 	if err := s.docs.EndSeries(ctx, customerID, id); err != nil {
 		return fmt.Errorf("end series: %w", err)
 	}
-	mirror(ctx, s.sync, "end series", func(r RecurringJobSync) error { return r.SeriesEnded(ctx, id, s.now()) })
+	mirror(ctx, s.sync, "end series", func(ctx context.Context, r RecurringJobSync) error { return r.SeriesEnded(ctx, id, s.now()) })
 	return nil
 }
 
@@ -400,7 +400,7 @@ func (s *BookingService) Cancel(ctx context.Context, customerID, id int64) (mode
 	if err != nil {
 		return model.Booking{}, fmt.Errorf("cancel booking: %w", err)
 	}
-	mirror(ctx, s.sync, "cancel", func(r RecurringJobSync) error { return r.EstimateCancelled(ctx, estimateID) })
+	mirror(ctx, s.sync, "cancel", func(ctx context.Context, r RecurringJobSync) error { return r.EstimateCancelled(ctx, estimateID) })
 	return s.Get(ctx, customerID, id)
 }
 

@@ -59,6 +59,7 @@ func TestRuleJSONRefusesDaysRecurringJobWouldClamp(t *testing.T) {
 	}{
 		{"monthly on the 28th", model.Recurrence{Unit: model.RepeatMonthly}, day(time.January, 28), false},
 		{"monthly on the 29th", model.Recurrence{Unit: model.RepeatMonthly}, day(time.January, 29), true},
+		{"monthly on the 5th Saturday by weekday", model.Recurrence{Unit: model.RepeatMonthly, By: model.ByWeekday}, day(time.January, 29), false},
 		{"monthly on the 31st", model.Recurrence{Unit: model.RepeatMonthly, By: model.ByMonthday}, day(time.January, 31), true},
 		{"yearly on 28 February", model.Recurrence{Unit: model.RepeatYearly}, day(time.February, 28), false},
 		{"yearly on 29 February", model.Recurrence{Unit: model.RepeatYearly}, day(time.February, 29), true},

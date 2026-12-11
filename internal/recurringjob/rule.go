@@ -24,7 +24,8 @@ type rule struct {
 // RuleJSON converts a portal recurrence into RecurringJob_Go's rule for a series whose first visit is on first
 // (a business-local date). Weekly and yearly rules repeat on the first visit's weekday and date, as the portal's do.
 // RecurringJob_Go clamps a monthly day-of-month (or Feb 29) rule to the month's last day, while the portal skips
-// that month, so those series are refused rather than mirrored with visits the portal never books.
+// that month, so those series are refused rather than mirrored with visits the portal never books. An nth-weekday
+// rule (even the 5th Friday) is fine: RecurringJob skips a month without that weekday, as the portal does.
 func RuleJSON(r model.Recurrence, first time.Time) ([]byte, error) {
 	out := rule{Interval: max(r.Every, 1), EndsType: r.EndsKind}
 	switch r.Unit {

@@ -1,5 +1,6 @@
 // Package recurringjob mirrors portal bookings into one RecurringJob_Go tenant schema by writing its tables
-// directly. The two databases cannot share a transaction, so every call is a separate, idempotent step.
+// directly. The two databases cannot share a transaction, so every call is a separate, idempotent step. Its SQL is
+// a deliberate exception to "SQL lives in internal/repository": it writes another service's schema.
 package recurringjob
 
 import (
@@ -70,8 +71,8 @@ func (c *Client) remote(ctx context.Context, kind string, id int64) (string, boo
 }
 
 // ensure returns the RecurringJob id linked to a portal row, creating the row and the link on first use.
-// shortcut: two concurrent first uses can both create a row, and the loser's stays unlinked; harmless
-// duplicates, add an advisory lock on the link if they ever matter.
+// shortcut: two concurrent first uses, or a failure between creating the row and writing the link, leave a row
+// unlinked and the next call creates it again; harmless duplicates, add an advisory lock or an outbox if they matter.
 func (c *Client) ensure(ctx context.Context, kind string, id int64, create func() (string, error)) (string, error) {
 	if r, ok, err := c.remote(ctx, kind, id); err != nil || ok {
 		return r, err
@@ -177,7 +178,8 @@ func (c *Client) SeriesCreated(ctx context.Context, seriesID, customerID, locati
 	return err
 }
 
-// SeriesEnded stops the series' job from repeating past today. A series that never reached RecurringJob is ignored.
+// SeriesEnded stops the series' job from repeating past today, or past the series' last live booking when the portal
+// already placed jobs further out (ending a series keeps those). A series that never reached RecurringJob is ignored.
 func (c *Client) SeriesEnded(ctx context.Context, seriesID int64, today time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -185,9 +187,17 @@ func (c *Client) SeriesEnded(ctx context.Context, seriesID int64, today time.Tim
 	if err != nil || !ok {
 		return err
 	}
+	var last *time.Time
+	if err := c.portal.QueryRow(ctx, `SELECT max(starts_at) FROM bookings WHERE series_id = $1 AND cancelled_at IS NULL`, seriesID).Scan(&last); err != nil {
+		return fmt.Errorf("recurringjob end series %d: %w", seriesID, err)
+	}
+	end := today
+	if last != nil && last.After(end) {
+		end = *last
+	}
 	_, err = c.rj.Exec(ctx, `UPDATE jobs SET updated_at = now(),
 		recurrence = (recurrence - 'endsAfterCount') || jsonb_build_object('endsType', 'on_date', 'endsOnDate', to_char(greatest($2::date, date), 'YYYY-MM-DD'))
-		WHERE id = $1 AND recurrence IS NOT NULL`, job, today.In(c.loc).Format(time.DateOnly))
+		WHERE id = $1 AND recurrence IS NOT NULL`, job, end.In(c.loc).Format(time.DateOnly))
 	if err != nil {
 		return fmt.Errorf("recurringjob end series %d: %w", seriesID, err)
 	}
@@ -250,6 +260,8 @@ func (c *Client) EstimateCancelled(ctx context.Context, estimateID int64) error 
 // InvoicePaid marks the RecurringJob invoice of a fully paid portal invoice paid. It does nothing when RecurringJob
 // has no sent invoice for that visit (not created yet, still a draft, or already paid): RecurringJob numbers an
 // invoice when it is sent, so a draft cannot jump to paid.
+// shortcut: a payment made while that invoice is still a draft is only logged, never replayed; add the outbox
+// from mirror() if staff end up chasing paid customers.
 func (c *Client) InvoicePaid(ctx context.Context, invoiceID int64) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()

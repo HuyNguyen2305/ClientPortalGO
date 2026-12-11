@@ -23,13 +23,15 @@ type VisitLister interface {
 }
 
 // mirror runs one sync step after the portal transaction committed. The two databases share no transaction, so a
-// failure is logged and never fails the portal action.
+// failure is logged and never fails the portal action. fn gets a context that outlives the request: the portal row
+// is already committed, so a client that hangs up must not skip the sync.
 // shortcut: best-effort with no retry or outbox; add an outbox table if the two sides drift apart.
-func mirror(ctx context.Context, sync RecurringJobSync, what string, fn func(RecurringJobSync) error) {
+func mirror(ctx context.Context, sync RecurringJobSync, what string, fn func(context.Context, RecurringJobSync) error) {
 	if sync == nil {
 		return
 	}
-	if err := fn(sync); err != nil {
+	ctx = context.WithoutCancel(ctx)
+	if err := fn(ctx, sync); err != nil {
 		slog.WarnContext(ctx, "recurringjob sync failed", "step", what, "err", err)
 	}
 }

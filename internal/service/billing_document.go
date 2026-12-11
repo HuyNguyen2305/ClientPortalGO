@@ -271,7 +271,9 @@ func (s *BillingDocumentService) Transition(ctx context.Context, customerID int6
 		return model.BillingDocument{}, fmt.Errorf("%s %s: %w", to, pt, err)
 	}
 	if cancelledEstimate != 0 {
-		mirror(ctx, s.sync, "cancel", func(r RecurringJobSync) error { return r.EstimateCancelled(ctx, cancelledEstimate) })
+		mirror(ctx, s.sync, "cancel", func(ctx context.Context, r RecurringJobSync) error {
+			return r.EstimateCancelled(ctx, cancelledEstimate)
+		})
 	}
 	return s.Get(ctx, customerID, pt, id)
 }
@@ -309,7 +311,7 @@ func (s *BillingDocumentService) RecordPayment(ctx context.Context, customerID, 
 	}
 	doc, err := s.Get(ctx, customerID, model.ParentInvoice, invoiceID)
 	if err == nil && doc.Status == model.StatusPaid { // a retry on a paid invoice re-sends; the sync ignores it
-		mirror(ctx, s.sync, "invoice paid", func(r RecurringJobSync) error { return r.InvoicePaid(ctx, invoiceID) })
+		mirror(ctx, s.sync, "invoice paid", func(ctx context.Context, r RecurringJobSync) error { return r.InvoicePaid(ctx, invoiceID) })
 	}
 	return doc, err
 }

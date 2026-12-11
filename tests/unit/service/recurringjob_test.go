@@ -43,6 +43,30 @@ func TestBookMirrorsTheBooking(t *testing.T) {
 	})
 }
 
+// The portal row is committed before the sync runs, so a client that hangs up must not cancel the sync.
+func TestMirrorOutlivesTheRequest(t *testing.T) {
+	f := newBookingFixture(t)
+	rj := mocks.NewMockRecurringJobSync(t)
+	f.svc.WithRecurringJob(rj)
+	f.services.EXPECT().Get(mock.Anything, int64(2)).Return(biMonthly, nil)
+	f.locs.EXPECT().Get(mock.Anything, custID, int64(7)).Return(model.Location{ID: 7}, nil)
+	f.expectCount(0)
+	f.docs.EXPECT().Create(mock.Anything, mock.Anything).Return(int64(41), nil)
+	f.docs.EXPECT().CreateBooking(mock.Anything, mock.Anything).Return(int64(8), nil)
+	f.docs.EXPECT().GetBooking(mock.Anything, custID, int64(8)).Return(model.Booking{ID: 8, CustomerID: custID, Service: biMonthly, Location: model.Location{ID: 7}}, nil)
+	var syncCtxErr error
+	rj.EXPECT().BookingCreated(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ model.Booking) error {
+		syncCtxErr = ctx.Err()
+		return nil
+	}).Once()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := f.svc.Book(ctx, custID, validBooking())
+	require.NoError(t, err)
+	assert.NoError(t, syncCtxErr, "the sync must not see the cancelled request context")
+}
+
 func TestBookSeriesAndEndSeriesMirror(t *testing.T) {
 	f := newBookingFixture(t)
 	rj := mocks.NewMockRecurringJobSync(t)

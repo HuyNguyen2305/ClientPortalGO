@@ -292,7 +292,7 @@ The portal can mirror its bookings into one RecurringJob_Go tenant schema. It is
 `VisitLister`; without it both are nil and every step is skipped.
 
 - **Direct table writes, idempotent steps.** The two databases share no transaction, so each call is its own step.
-  Migration 000018 adds `recurringjob_links` (`kind`, `local_id`, `remote_id` uuid) to map a portal customer,
+  Migration 000020 adds `recurringjob_links` (`kind`, `local_id`, `remote_id` uuid) to map a portal customer,
   location, service, booking or series to its RecurringJob row; `ensure` creates the row and the link on first use.
 - **What is mirrored:** a booking becomes an unconfirmed job (`BookingCreated`); a recurring series becomes one job
   whose recurrence repeats it, and its bookings are that job's visits (`SeriesCreated`, `SeriesEnded`); a declined
@@ -304,8 +304,11 @@ The portal can mirror its bookings into one RecurringJob_Go tenant schema. It is
 - **`GET /visits`** (customer session; route exists only when connected) lists the customer's jobs from
   RecurringJob, newest first. shortcut: the newest 100 jobs, and a recurring job shows only its first date; expand
   occurrences when the portal needs a calendar.
-- **Known limit:** two concurrent first uses of the same portal row can both create a RecurringJob row, and the
-  loser's stays unlinked (harmless duplicate); add an advisory lock on the link if it ever matters.
+- **Known limits:** two concurrent first uses of a portal row, or a failure between creating the RecurringJob row
+  and writing its link, leave a row unlinked and the next call creates it again (harmless duplicate); add an
+  advisory lock or an outbox if it ever matters. A payment made while the RecurringJob invoice is still a draft is
+  only logged, never replayed. Ending a series ends its RecurringJob rule on the day of the last live booking the
+  portal already placed, not on today.
 
 ## Out of scope
 

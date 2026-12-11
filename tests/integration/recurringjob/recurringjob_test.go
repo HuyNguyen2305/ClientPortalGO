@@ -175,3 +175,40 @@ func TestASeriesIsOneRepeatingJob(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, w.app.Do(t, http.MethodDelete, fmt.Sprintf("/api/v1/booking-series/%d", series.ID), w.customer, nil).Code)
 	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM jobs WHERE recurrence ->> 'endsType' = 'on_date' AND recurrence ->> 'endsOnDate' >= to_char(date, 'YYYY-MM-DD')`))
 }
+
+// Ending a series keeps the jobs already placed, so RecurringJob must keep repeating through the last of them.
+func TestEndingASeriesKeepsThePlacedJobs(t *testing.T) {
+	w := newWorld(t)
+	rec := w.app.Do(t, http.MethodPost, "/api/v1/services", 0, map[string]any{
+		"name": "Weekly Service", "duration_minutes": 30, "price_cents": 4500, "repeat": map[string]any{"unit": "weekly", "every": 1},
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	weekly := testapp.Decode[dto.ServiceResponse](t, rec)
+	tomorrow, _ := testapp.Hours.BookableRange(time.Now())
+	day := tomorrow.Format(time.DateOnly)
+	rec = w.app.Do(t, http.MethodPost, "/api/v1/booking-series", w.customer, map[string]any{
+		"service_id": weekly.ID, "location_id": w.location, "date": day, "time": "09:00",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	series := testapp.Decode[dto.SeriesResponse](t, rec)
+
+	require.NoError(t, w.app.Jobs.GenerateDue(t.Context()))
+	var placed int
+	require.NoError(t, w.app.Pool.QueryRow(t.Context(), `SELECT count(*) FROM bookings WHERE series_id = $1 AND cancelled_at IS NULL`, series.ID).Scan(&placed))
+	require.Equal(t, 1, placed, "tomorrow's job is within the lead time")
+	// Make the series look a week old, so the rule's start no longer hides the difference.
+	_, err := w.app.RJ.Exec(t.Context(), `UPDATE jobs SET date = date - 7`)
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusNoContent, w.app.Do(t, http.MethodDelete, fmt.Sprintf("/api/v1/booking-series/%d", series.ID), w.customer, nil).Code)
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM jobs WHERE recurrence ->> 'endsType' = 'on_date' AND recurrence ->> 'endsOnDate' = $1`, day))
+}
+
+// Without RecurringJob the visits route is not registered.
+func TestVisitsRouteIsOffWithoutRecurringJob(t *testing.T) {
+	app := testapp.New(t)
+	rec := app.Do(t, http.MethodPost, "/api/v1/customers", 0, map[string]any{"name": "William Saliba", "email": "ws@example.test"})
+	require.Equal(t, http.StatusCreated, rec.Code)
+	c := testapp.Decode[dto.CustomerResponse](t, rec).ID
+	assert.Equal(t, http.StatusNotFound, app.Do(t, http.MethodGet, "/api/v1/visits", c, nil).Code)
+}
