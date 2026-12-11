@@ -191,6 +191,11 @@ func (s *BookingService) BookSeries(ctx context.Context, customerID int64, in mo
 	if len(svc.Recurrence.Days(firstDay, firstDay)) == 0 { // the series ended before the chosen first date
 		return 0, fmt.Errorf("%w: the series ends before %s", model.ErrValidation, in.Date)
 	}
+	if s.sync != nil { // a series RecurringJob cannot repeat exactly would be booked here and never reach staff
+		if err := s.sync.CheckSeries(svc, first); err != nil {
+			return 0, fmt.Errorf("%w: %w", model.ErrValidation, err)
+		}
+	}
 	var id int64
 	err = s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
 		// The customer lock makes both checks exact: a double request waits here and then sees the first series.

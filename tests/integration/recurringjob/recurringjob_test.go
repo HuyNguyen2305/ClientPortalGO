@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"clientportal/internal/dto"
+	"clientportal/internal/model"
+	"clientportal/internal/recurringjob"
 	"clientportal/tests/integration/testapp"
 )
 
@@ -211,4 +213,62 @@ func TestVisitsRouteIsOffWithoutRecurringJob(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code)
 	c := testapp.Decode[dto.CustomerResponse](t, rec).ID
 	assert.Equal(t, http.StatusNotFound, app.Do(t, http.MethodGet, "/api/v1/visits", c, nil).Code)
+}
+
+// Racing first uses of a customer, location and service each create a RecurringJob row, but only one link wins; every
+// job must hang off the linked rows, or the customer's visits (found through the link) go missing.
+func TestRacingFirstUsesShareTheLinkedRows(t *testing.T) {
+	w := newWorld(t)
+	rj := recurringjob.New(w.app.RJ, w.app.Pool, testapp.Hours.Loc, 5*time.Second)
+	svc := model.Service{ID: w.service.ID, Name: w.service.Name, DurationMinutes: 45}
+	start := time.Date(2027, 1, 12, 9, 0, 0, 0, testapp.Hours.Loc)
+	const n = 8
+	errs := make(chan error, n)
+	for i := range n {
+		go func() {
+			errs <- rj.BookingCreated(t.Context(), model.Booking{ID: int64(1001 + i), CustomerID: w.customer, Location: model.Location{ID: w.location}, Service: svc, StartsAt: start})
+		}()
+	}
+	for range n {
+		require.NoError(t, <-errs)
+	}
+
+	linked := func(kind string, local int64) string {
+		var r string
+		require.NoError(t, w.app.Pool.QueryRow(t.Context(), `SELECT remote_id::text FROM recurringjob_links WHERE kind = $1 AND local_id = $2`, kind, local).Scan(&r))
+		return r
+	}
+	require.Equal(t, n, w.count(t, `SELECT count(*) FROM jobs`))
+	assert.Zero(t, w.count(t, `SELECT count(*) FROM jobs WHERE customer_id::text <> $1`, linked("customer", w.customer)))
+	assert.Zero(t, w.count(t, `SELECT count(*) FROM jobs WHERE location_id::text <> $1`, linked("location", w.location)))
+	assert.Zero(t, w.count(t, `SELECT count(*) FROM jobs WHERE service_type_id::text <> $1`, linked("service", w.service.ID)))
+}
+
+// RecurringJob clamps a monthly day-of-month rule to short months and the portal skips them, so a series on the 31st
+// is refused up front instead of being booked and silently left out of RecurringJob.
+func TestSeriesRecurringJobCannotRepeatIsRefused(t *testing.T) {
+	w := newWorld(t)
+	rec := w.app.Do(t, http.MethodPost, "/api/v1/services", 0, map[string]any{
+		"name": "Monthly Service", "duration_minutes": 30, "price_cents": 4500, "repeat": map[string]any{"unit": "monthly", "every": 1},
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	monthly := testapp.Decode[dto.ServiceResponse](t, rec)
+	first, last := testapp.Hours.BookableRange(time.Now())
+	var day time.Time
+	for d := first; !d.After(last); d = d.AddDate(0, 0, 1) {
+		if d.Day() == 31 { // every 90-day window holds a 31st
+			day = d
+			break
+		}
+	}
+	require.False(t, day.IsZero())
+
+	rec = w.app.Do(t, http.MethodPost, "/api/v1/booking-series", w.customer, map[string]any{
+		"service_id": monthly.ID, "location_id": w.location, "date": day.Format(time.DateOnly), "time": "09:00",
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	var n int
+	require.NoError(t, w.app.Pool.QueryRow(t.Context(), `SELECT count(*) FROM booking_series`).Scan(&n))
+	assert.Zero(t, n, "a refused series is not stored")
+	assert.Zero(t, w.count(t, `SELECT count(*) FROM jobs`))
 }

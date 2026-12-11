@@ -78,6 +78,7 @@ func TestBookSeriesAndEndSeriesMirror(t *testing.T) {
 	f.docs.EXPECT().CountLiveSeries(mock.Anything, custID).Return(0, nil)
 	f.docs.EXPECT().CreateSeries(mock.Anything, custID, int64(7), int64(3), mock.Anything, mock.Anything).Return(int64(5), nil)
 	first := time.Date(2026, 11, 12, 7, 0, 0, 0, f.loc)
+	rj.EXPECT().CheckSeries(weekly, mock.MatchedBy(first.Equal)).Return(nil).Once()
 	rj.EXPECT().SeriesCreated(mock.Anything, int64(5), custID, int64(7), weekly, mock.MatchedBy(first.Equal)).Return(nil).Once()
 	_, err := f.svc.BookSeries(context.Background(), custID, seriesInput())
 	require.NoError(t, err)
@@ -85,6 +86,20 @@ func TestBookSeriesAndEndSeriesMirror(t *testing.T) {
 	f.docs.EXPECT().EndSeries(mock.Anything, custID, int64(5)).Return(nil)
 	rj.EXPECT().SeriesEnded(mock.Anything, int64(5), mock.Anything).Return(nil).Once()
 	require.NoError(t, f.svc.EndSeries(context.Background(), custID, 5))
+}
+
+// A series RecurringJob cannot repeat exactly is refused up front, not booked and then silently left out.
+func TestBookSeriesRefusesWhatRecurringJobCannotMirror(t *testing.T) {
+	f := newBookingFixture(t)
+	rj := mocks.NewMockRecurringJobSync(t)
+	f.svc.WithRecurringJob(rj)
+	f.services.EXPECT().Get(mock.Anything, int64(3)).Return(weekly, nil)
+	f.locs.EXPECT().Get(mock.Anything, custID, int64(7)).Return(model.Location{ID: 7}, nil)
+	rj.EXPECT().CheckSeries(weekly, mock.Anything).Return(errors.New("a monthly series on day 31 would differ")).Once()
+	// No LockCustomer or CreateSeries expectation: reaching the transaction fails the test.
+	_, err := f.svc.BookSeries(context.Background(), custID, seriesInput())
+	require.ErrorIs(t, err, model.ErrValidation)
+	assert.ErrorContains(t, err, "day 31")
 }
 
 func TestCancelBookingMirrorsTheEstimate(t *testing.T) {

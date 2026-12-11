@@ -10,6 +10,8 @@ import (
 
 // RecurringJobSync mirrors portal bookings and payments into RecurringJob_Go. It is optional: a nil value skips it.
 type RecurringJobSync interface {
+	// CheckSeries reports whether a series of svc starting at first can be mirrored; BookSeries refuses it when not.
+	CheckSeries(svc model.Service, first time.Time) error
 	BookingCreated(ctx context.Context, b model.Booking) error
 	SeriesCreated(ctx context.Context, seriesID, customerID, locationID int64, svc model.Service, first time.Time) error
 	SeriesEnded(ctx context.Context, seriesID int64, today time.Time) error

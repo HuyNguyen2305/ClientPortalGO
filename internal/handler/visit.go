@@ -14,6 +14,7 @@ type visitHandler struct {
 	svc service.VisitLister
 }
 
+// list answers with the customer's newest 100 jobs; unlike the other lists it has no next_cursor (see Client.Visits).
 func (h visitHandler) list(c *gin.Context) {
 	visits, err := h.svc.Visits(c.Request.Context(), middleware.CustomerID(c))
 	if err != nil {

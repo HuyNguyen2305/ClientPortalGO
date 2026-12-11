@@ -302,13 +302,21 @@ The portal can mirror its bookings into one RecurringJob_Go tenant schema. It is
 - **Best effort.** A sync step runs after the portal transaction commits; a failure is logged and never fails the
   portal action. shortcut: no retry or outbox; add an outbox table if the two sides drift apart.
 - **`GET /visits`** (customer session; route exists only when connected) lists the customer's jobs from
-  RecurringJob, newest first. shortcut: the newest 100 jobs, and a recurring job shows only its first date; expand
-  occurrences when the portal needs a calendar.
-- **Known limits:** two concurrent first uses of a portal row, or a failure between creating the RecurringJob row
-  and writing its link, leave a row unlinked and the next call creates it again (harmless duplicate); add an
-  advisory lock or an outbox if it ever matters. A payment made while the RecurringJob invoice is still a draft is
-  only logged, never replayed. Ending a series ends its RecurringJob rule on the day of the last live booking the
-  portal already placed, not on today.
+  RecurringJob, newest first, in the usual `{"data": [...]}` envelope but with no `next_cursor`. shortcut: the
+  newest 100 jobs, and a recurring job shows only its first date; expand occurrences and add a cursor when the
+  portal needs a calendar.
+- **Series it cannot repeat exactly are refused when booked** (`RecurringJobSync.CheckSeries`, a 400): a monthly
+  series on day 29-31 and a yearly one on 29 February, which RecurringJob clamps and the portal skips.
+- **Known limits:**
+  - Two first uses of a portal row that race both create a RecurringJob row; the link keeps one and both callers
+    use it, so jobs stay together, but the other row is left behind. A failure between creating a row and writing
+    its link does the same. Add an advisory lock or an outbox if staff ever trip over the leftovers.
+  - A payment made while the RecurringJob invoice is still a draft is only logged, never replayed.
+  - The RecurringJob customer, location and service rows are copied once, at first use; a later edit of the portal
+    row is not sent. Likewise a series' rule is copied at booking, so editing the service's repeat afterwards
+    changes the portal's jobs but not RecurringJob's rule.
+  - Ending a series ends its RecurringJob rule on the day of the last live booking the portal already placed, not
+    on today.
 
 ## Out of scope
 

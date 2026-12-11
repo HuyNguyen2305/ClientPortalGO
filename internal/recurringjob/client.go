@@ -71,8 +71,10 @@ func (c *Client) remote(ctx context.Context, kind string, id int64) (string, boo
 }
 
 // ensure returns the RecurringJob id linked to a portal row, creating the row and the link on first use.
-// shortcut: two concurrent first uses, or a failure between creating the row and writing the link, leave a row
-// unlinked and the next call creates it again; harmless duplicates, add an advisory lock or an outbox if they matter.
+// When two first uses race, both create a row but only one link wins; both callers get the winner's id, so their
+// jobs hang off the same linked row.
+// shortcut: the loser's row, and one left by a failure between creating it and writing the link, stay unlinked
+// duplicates in RecurringJob; add an advisory lock or an outbox if staff ever trip over them.
 func (c *Client) ensure(ctx context.Context, kind string, id int64, create func() (string, error)) (string, error) {
 	if r, ok, err := c.remote(ctx, kind, id); err != nil || ok {
 		return r, err
@@ -81,13 +83,17 @@ func (c *Client) ensure(ctx context.Context, kind string, id int64, create func(
 	if err != nil {
 		return "", err
 	}
-	if _, err := c.portal.Exec(ctx, `INSERT INTO recurringjob_links (kind, local_id, remote_id) VALUES ($1, $2, $3)
-		ON CONFLICT DO NOTHING`, kind, id, r); err != nil {
+	// The no-op UPDATE makes RETURNING give the existing row's id when the link is already there.
+	if err := c.portal.QueryRow(ctx, `INSERT INTO recurringjob_links (kind, local_id, remote_id) VALUES ($1, $2, $3)
+		ON CONFLICT (kind, local_id) DO UPDATE SET kind = EXCLUDED.kind RETURNING remote_id::text`, kind, id, r).Scan(&r); err != nil {
 		return "", fmt.Errorf("recurringjob link %s %d: %w", kind, id, err)
 	}
 	return r, nil
 }
 
+// customer, location and serviceType copy the portal row once, at first use.
+// shortcut: a later edit of the portal row (name, address, service name) is not sent, so new jobs keep the old
+// values; update the linked RecurringJob row from the edit handlers if staff dispatch from stale data.
 func (c *Client) customer(ctx context.Context, id int64) (string, error) {
 	return c.ensure(ctx, kindCustomer, id, func() (string, error) {
 		var name string
@@ -163,8 +169,16 @@ func (c *Client) BookingCreated(ctx context.Context, b model.Booking) error {
 	return err
 }
 
+// CheckSeries reports whether a series of svc starting at first has a RecurringJob rule that repeats it exactly.
+func (c *Client) CheckSeries(svc model.Service, first time.Time) error {
+	_, err := RuleJSON(svc.Recurrence, first.In(c.loc))
+	return err
+}
+
 // SeriesCreated gives a recurring series one job whose recurrence repeats it; the series' bookings are that job's
 // visits, so they get no job of their own.
+// shortcut: the rule is copied at booking; the portal places later jobs from the service's current repeat, so editing
+// that repeat leaves RecurringJob on the old rule; re-send the rule for running series when a service is edited.
 func (c *Client) SeriesCreated(ctx context.Context, seriesID, customerID, locationID int64, svc model.Service, first time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
