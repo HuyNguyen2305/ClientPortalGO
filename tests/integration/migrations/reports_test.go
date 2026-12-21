@@ -59,6 +59,18 @@ func TestReportsViews(t *testing.T) {
 		assert.EqualValues(t, 4000, total)
 		assert.Equal(t, "visa4242", card)
 	})
+	t.Run("payments carry their status, so a consumer can leave out failed and refunded ones", func(t *testing.T) {
+		_, err := pool.Exec(ctx, `INSERT INTO payments (billing_document_id, amount_cents, method, status) VALUES ($1, 700, 'card', 'failed')`, inv)
+		require.NoError(t, err)
+		var paid, failed int64
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT count(*) FILTER (WHERE status = 'paid'), count(*) FILTER (WHERE status = 'failed') FROM reports.payments WHERE customer_id = $1`, cust).
+			Scan(&paid, &failed))
+		assert.EqualValues(t, 2, paid)
+		assert.EqualValues(t, 1, failed)
+		_, err = pool.Exec(ctx, `DELETE FROM payments WHERE status = 'failed'`)
+		require.NoError(t, err)
+	})
 	t.Run("billing documents carry the balance due", func(t *testing.T) {
 		var due int64
 		require.NoError(t, pool.QueryRow(ctx, `SELECT balance_due_cents FROM reports.billing_documents WHERE id = $1`, inv).Scan(&due))

@@ -6,15 +6,20 @@ package testapp
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,6 +31,7 @@ import (
 	"clientportal/internal/app"
 	"clientportal/internal/config"
 	"clientportal/internal/model"
+	"clientportal/internal/recurringjob"
 	"clientportal/internal/service"
 	"clientportal/tests/integration/testdb"
 )
@@ -37,7 +43,30 @@ type App struct {
 	Gateway *FakeGateway
 	Mailer  *FakeMailer
 	Jobs    *service.BookingService // its GenerateDue is what the ticker in main calls
+	// RJ is the RecurringJob_Go tenant schema (named RJSchema) inside the same throwaway database; nil unless
+	// the app came from NewWithRecurringJob.
+	RJ *pgxpool.Pool
 }
+
+// WebhookSecret is the Stripe signing secret the test API runs with.
+const WebhookSecret = "whsec_test"
+
+// SignedWebhook sends body to POST /webhooks/stripe, signed like Stripe signs it at time ts. A secret other than
+// WebhookSecret makes the signature wrong.
+func (a *App) SignedWebhook(t *testing.T, secret string, ts time.Time, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	mac := hmac.New(sha256.New, []byte(secret))
+	stamp := strconv.FormatInt(ts.Unix(), 10)
+	mac.Write([]byte(stamp + "." + body))
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/stripe", strings.NewReader(body))
+	req.Header.Set("Stripe-Signature", "t="+stamp+",v1="+hex.EncodeToString(mac.Sum(nil)))
+	rec := httptest.NewRecorder()
+	a.Handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// RJSchema is the RecurringJob_Go tenant schema NewWithRecurringJob creates.
+const RJSchema = "rj"
 
 // Mail is one email the fake mailer was asked to send.
 type Mail struct{ To, Subject, Body string }
@@ -78,15 +107,65 @@ var Hours = func() model.Hours {
 }()
 
 // New starts the API on a fresh, migrated database.
-func New(t *testing.T) *App {
+func New(t *testing.T) *App { return build(t, "") }
+
+// NewWithRecurringJob is New plus a RecurringJob_Go tenant schema built from the SQL files in migrationsDir (that
+// repo's migrations folder), with the sync switched on.
+func NewWithRecurringJob(t *testing.T, migrationsDir string) *App { return build(t, migrationsDir) }
+
+func build(t *testing.T, rjMigrations string) *App {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	pool := testdb.New(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	cfg := config.Config{AdminAPIKey: AdminKey, QueryTimeout: 5 * time.Second, SessionTTL: time.Hour, ResetURLBase: ResetURL, Hours: Hours, MaxLiveBookings: 3}
+	cfg := config.Config{StripeWebhookSecret: WebhookSecret, AdminAPIKey: AdminKey, QueryTimeout: 5 * time.Second, SessionTTL: time.Hour, ResetURLBase: ResetURL, Hours: Hours, MaxLiveBookings: 3}
 	gw := &FakeGateway{Cards: map[string][]model.Card{}, Charges: map[string]int64{}}
 	mailer := &FakeMailer{}
-	return &App{Handler: app.New(pool, cfg, log, gw, mailer), Pool: pool, Gateway: gw, Mailer: mailer, Jobs: app.NewBookings(pool, cfg, mailer)}
+	a := &App{Pool: pool, Gateway: gw, Mailer: mailer, Jobs: app.NewBookings(pool, cfg, mailer)}
+	var rj *recurringjob.Client
+	if rjMigrations != "" {
+		createRecurringJobSchema(t, pool, rjMigrations)
+		var err error
+		if a.RJ, err = recurringjob.Dial(t.Context(), pool.Config().ConnString(), RJSchema, 2); err != nil {
+			t.Fatalf("dial recurringjob: %v", err)
+		}
+		t.Cleanup(a.RJ.Close)
+		rj = recurringjob.New(a.RJ, pool, Hours.Loc, cfg.QueryTimeout)
+	}
+	a.Handler = app.New(pool, cfg, log, gw, mailer, rj)
+	return a
+}
+
+// createRecurringJobSchema applies RecurringJob_Go's migrations, in file order, into the schema RJSchema.
+func createRecurringJobSchema(t *testing.T, pool *pgxpool.Pool, dir string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no RecurringJob_Go migrations in %s: %v", dir, err)
+	}
+	sort.Strings(files)
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	for _, q := range []string{"CREATE SCHEMA " + RJSchema, "SET LOCAL search_path TO " + RJSchema + ", public"} {
+		if _, err := tx.Exec(t.Context(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	for _, f := range files {
+		sql, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		if _, err := tx.Exec(t.Context(), string(sql)); err != nil {
+			t.Fatalf("apply %s: %v", filepath.Base(f), err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
 }
 
 // FakeGateway is an in-memory payment gateway: no network, no Stripe key.
@@ -94,17 +173,47 @@ type FakeGateway struct {
 	Cards   map[string][]model.Card // by gateway customer id
 	Charges map[string]int64        // amount by idempotency key: a repeated key charges once, like Stripe
 	Decline bool                    // makes every new charge fail
+	// NeedAction makes every new charge wait for the cardholder's bank, like 3-D Secure: Authenticate finishes it.
+	NeedAction bool
+	Intents    map[string]model.PaymentIntent // by intent id
 }
 
-func (g *FakeGateway) Charge(_ context.Context, _, _ string, amountCents int64, key string) (string, error) {
+func (g *FakeGateway) Charge(_ context.Context, gid, cardID string, amountCents, invoiceID int64, key string) (string, error) {
+	id := "pi_" + key
 	if _, seen := g.Charges[key]; seen {
-		return "pi_" + key, nil
+		return id, nil
 	}
 	if g.Decline {
 		return "", fmt.Errorf("%w: card declined", model.ErrPaymentFailed)
 	}
+	if g.Intents == nil {
+		g.Intents = map[string]model.PaymentIntent{}
+	}
+	intent := model.PaymentIntent{ID: id, Status: "succeeded", AmountCents: amountCents, GatewayCustomer: gid, CardID: cardID, InvoiceID: invoiceID}
+	if g.NeedAction {
+		intent.Status = "requires_action"
+		g.Intents[id] = intent
+		return "", &model.ActionRequired{IntentID: id, ClientSecret: "secret_" + key}
+	}
+	g.Intents[id] = intent
 	g.Charges[key] = amountCents
-	return "pi_" + key, nil
+	return id, nil
+}
+
+// Authenticate is the cardholder confirming intent id with their bank: the charge goes through.
+func (g *FakeGateway) Authenticate(id string) {
+	intent := g.Intents[id]
+	intent.Status = "succeeded"
+	g.Intents[id] = intent
+	g.Charges[strings.TrimPrefix(id, "pi_")] = intent.AmountCents
+}
+
+func (g *FakeGateway) GetIntent(_ context.Context, id string) (model.PaymentIntent, error) {
+	intent, ok := g.Intents[id]
+	if !ok {
+		return model.PaymentIntent{}, fmt.Errorf("fake gateway: no intent %s", id)
+	}
+	return intent, nil
 }
 
 // Refund takes the charge back, so Charges holds only what the customer still paid.

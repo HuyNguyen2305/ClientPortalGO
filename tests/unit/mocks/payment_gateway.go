@@ -48,8 +48,8 @@ func (_m *MockPaymentGateway) EXPECT() *MockPaymentGateway_Expecter {
 }
 
 // Charge provides a mock function for the type MockPaymentGateway
-func (_mock *MockPaymentGateway) Charge(ctx context.Context, gatewayCustomerID string, cardID string, amountCents int64, key string) (string, error) {
-	ret := _mock.Called(ctx, gatewayCustomerID, cardID, amountCents, key)
+func (_mock *MockPaymentGateway) Charge(ctx context.Context, gatewayCustomerID string, cardID string, amountCents int64, invoiceID int64, key string) (string, error) {
+	ret := _mock.Called(ctx, gatewayCustomerID, cardID, amountCents, invoiceID, key)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Charge")
@@ -57,16 +57,16 @@ func (_mock *MockPaymentGateway) Charge(ctx context.Context, gatewayCustomerID s
 
 	var r0 string
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int64, string) (string, error)); ok {
-		return returnFunc(ctx, gatewayCustomerID, cardID, amountCents, key)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int64, int64, string) (string, error)); ok {
+		return returnFunc(ctx, gatewayCustomerID, cardID, amountCents, invoiceID, key)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int64, string) string); ok {
-		r0 = returnFunc(ctx, gatewayCustomerID, cardID, amountCents, key)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, int64, int64, string) string); ok {
+		r0 = returnFunc(ctx, gatewayCustomerID, cardID, amountCents, invoiceID, key)
 	} else {
 		r0 = ret.Get(0).(string)
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string, string, int64, string) error); ok {
-		r1 = returnFunc(ctx, gatewayCustomerID, cardID, amountCents, key)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, string, int64, int64, string) error); ok {
+		r1 = returnFunc(ctx, gatewayCustomerID, cardID, amountCents, invoiceID, key)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -83,12 +83,13 @@ type MockPaymentGateway_Charge_Call struct {
 //   - gatewayCustomerID string
 //   - cardID string
 //   - amountCents int64
+//   - invoiceID int64
 //   - key string
-func (_e *MockPaymentGateway_Expecter) Charge(ctx any, gatewayCustomerID any, cardID any, amountCents any, key any) *MockPaymentGateway_Charge_Call {
-	return &MockPaymentGateway_Charge_Call{Call: _e.mock.On("Charge", ctx, gatewayCustomerID, cardID, amountCents, key)}
+func (_e *MockPaymentGateway_Expecter) Charge(ctx any, gatewayCustomerID any, cardID any, amountCents any, invoiceID any, key any) *MockPaymentGateway_Charge_Call {
+	return &MockPaymentGateway_Charge_Call{Call: _e.mock.On("Charge", ctx, gatewayCustomerID, cardID, amountCents, invoiceID, key)}
 }
 
-func (_c *MockPaymentGateway_Charge_Call) Run(run func(ctx context.Context, gatewayCustomerID string, cardID string, amountCents int64, key string)) *MockPaymentGateway_Charge_Call {
+func (_c *MockPaymentGateway_Charge_Call) Run(run func(ctx context.Context, gatewayCustomerID string, cardID string, amountCents int64, invoiceID int64, key string)) *MockPaymentGateway_Charge_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -106,9 +107,13 @@ func (_c *MockPaymentGateway_Charge_Call) Run(run func(ctx context.Context, gate
 		if args[3] != nil {
 			arg3 = args[3].(int64)
 		}
-		var arg4 string
+		var arg4 int64
 		if args[4] != nil {
-			arg4 = args[4].(string)
+			arg4 = args[4].(int64)
+		}
+		var arg5 string
+		if args[5] != nil {
+			arg5 = args[5].(string)
 		}
 		run(
 			arg0,
@@ -116,6 +121,7 @@ func (_c *MockPaymentGateway_Charge_Call) Run(run func(ctx context.Context, gate
 			arg2,
 			arg3,
 			arg4,
+			arg5,
 		)
 	})
 	return _c
@@ -126,7 +132,7 @@ func (_c *MockPaymentGateway_Charge_Call) Return(ref string, err error) *MockPay
 	return _c
 }
 
-func (_c *MockPaymentGateway_Charge_Call) RunAndReturn(run func(ctx context.Context, gatewayCustomerID string, cardID string, amountCents int64, key string) (string, error)) *MockPaymentGateway_Charge_Call {
+func (_c *MockPaymentGateway_Charge_Call) RunAndReturn(run func(ctx context.Context, gatewayCustomerID string, cardID string, amountCents int64, invoiceID int64, key string) (string, error)) *MockPaymentGateway_Charge_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -316,6 +322,72 @@ func (_c *MockPaymentGateway_DetachCard_Call) Return(err error) *MockPaymentGate
 }
 
 func (_c *MockPaymentGateway_DetachCard_Call) RunAndReturn(run func(ctx context.Context, cardID string) error) *MockPaymentGateway_DetachCard_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetIntent provides a mock function for the type MockPaymentGateway
+func (_mock *MockPaymentGateway) GetIntent(ctx context.Context, ref string) (model.PaymentIntent, error) {
+	ret := _mock.Called(ctx, ref)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetIntent")
+	}
+
+	var r0 model.PaymentIntent
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) (model.PaymentIntent, error)); ok {
+		return returnFunc(ctx, ref)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) model.PaymentIntent); ok {
+		r0 = returnFunc(ctx, ref)
+	} else {
+		r0 = ret.Get(0).(model.PaymentIntent)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = returnFunc(ctx, ref)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockPaymentGateway_GetIntent_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetIntent'
+type MockPaymentGateway_GetIntent_Call struct {
+	*mock.Call
+}
+
+// GetIntent is a helper method to define mock.On call
+//   - ctx context.Context
+//   - ref string
+func (_e *MockPaymentGateway_Expecter) GetIntent(ctx any, ref any) *MockPaymentGateway_GetIntent_Call {
+	return &MockPaymentGateway_GetIntent_Call{Call: _e.mock.On("GetIntent", ctx, ref)}
+}
+
+func (_c *MockPaymentGateway_GetIntent_Call) Run(run func(ctx context.Context, ref string)) *MockPaymentGateway_GetIntent_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockPaymentGateway_GetIntent_Call) Return(paymentIntent model.PaymentIntent, err error) *MockPaymentGateway_GetIntent_Call {
+	_c.Call.Return(paymentIntent, err)
+	return _c
+}
+
+func (_c *MockPaymentGateway_GetIntent_Call) RunAndReturn(run func(ctx context.Context, ref string) (model.PaymentIntent, error)) *MockPaymentGateway_GetIntent_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -278,10 +278,94 @@ cards, `card_brand` and `card_last4`, for reports. `POST /invoices/:id/payments`
 `cash`, `check` or `other`; a card payment goes through `POST /invoices/:id/pay`, which knows the card.
 
 The saved-card routes (`/payment-methods`, `/invoices/:id/pay`) are **off unless `STRIPE_API_KEY` is set**:
-with the key, `cmd/api` wires `internal/payment.Stripe` (Stripe's REST API, US dollars, no webhooks); without it
+with the key, `cmd/api` wires `internal/payment.Stripe` (Stripe's REST API, US dollars unless `STRIPE_CURRENCY` says otherwise; webhooks only when `STRIPE_WEBHOOK_SECRET` is set, see below); without it
 `cmd/api` passes no `PaymentGateway`. `Charge` returns the PaymentIntent id, which `Refund` needs. When a charge
 succeeds but the payment cannot be booked, `PayInvoice` refunds the charge (`PaymentGateway.Refund`); a failed
 refund is returned with the charge key and logged, for staff to settle by hand.
+
+**Cards that need the bank (3-D Secure).** An off-session charge the bank wants the cardholder to confirm is not a
+plain failure: `POST /invoices/:id/pay` answers **402** with `error.code` `action_required`, plus
+`error.payment_intent_id` and `error.client_secret`. Nothing is booked. The browser confirms the intent with that
+secret (Stripe.js), then calls `POST /invoices/:id/pay/confirm` with `{"payment_intent_id": ...}` (no
+`Idempotency-Key`: the intent id is the key, so confirming twice, even at once, books once). The service reads the intent from Stripe and books the payment only if it succeeded, is the
+customer's own, was made for this invoice (`metadata[invoice_id]`, set by `Charge`), has not been refunded, and still
+matches the balance due; an intent that no longer fits the invoice is refunded, like a booking that fails. Without the
+webhook below, a customer who confirms with the bank but never calls confirm is charged and the invoice stays open until
+the confirm call is made.
+
+**Stripe webhook.** That gap is closed when `STRIPE_WEBHOOK_SECRET` (`whsec_...`, needs `STRIPE_API_KEY`) is set:
+`POST /webhooks/stripe` then exists, outside `/api/v1` and its keys and sessions. Its only protection is the
+`Stripe-Signature` header (HMAC-SHA256 of `timestamp.body`, within 5 minutes, any one of several `v1` values;
+`payment.VerifySignature`), checked before the body is read as anything else; a bad one is a 400. Only
+`payment_intent.succeeded` for an intent with our `metadata[invoice_id]` does anything: it finds the customer by their
+Stripe customer id and runs the same `ConfirmPayment`, which re-reads the intent from Stripe, so the event body is only
+a hint. The booking key comes from the intent, so the webhook, Stripe's retries and the customer's own confirm book
+once between them. Other events, intents that are not ours, and outcomes a retry cannot change (not found, conflict,
+payment failed) are answered 200 and logged; any other failure is a 5xx, so Stripe retries. Point the endpoint at
+`<host>/webhooks/stripe` and subscribe it to `payment_intent.succeeded`, `payment_intent.payment_failed` and
+`charge.refunded`.
+
+**Currency and cards.** Charges are in `STRIPE_CURRENCY` (a three-letter code, default `usd`; it needs `STRIPE_API_KEY`).
+Amounts are whole cents, so `config.Load` refuses zero- and three-decimal currencies (jpy, kwd and the like): Stripe
+would read the same integer as a different sum. ReportsGO and DashboardGO show amounts with no currency symbol, so they
+do not change with it. `Stripe.ListCards` pages through the customer's cards 100 at a time, up to 1,000.
+
+**Failed and refunded payments.** Migration 000021 gives `payments` a `status` (`paid`, `failed`, `refunded`) and a
+`gateway_ref` (the PaymentIntent id, stored with every card payment from then on). Only paid payments count toward an
+invoice. The same webhook handles two more events, each for one of our invoices:
+
+- `payment_intent.payment_failed` keeps a failed attempt as a `failed` payment (amount, card summary best effort, one
+  row per charge) and does not touch the invoice. A failure with code `authentication_required` is skipped: that card
+  can still succeed through the 3-D Secure flow above. A decline is still answered 402 to the pay call itself, so a
+  failure is only *recorded* when the webhook is on.
+- `charge.refunded` finds the payment by the charge's PaymentIntent. When the refund covers the payment, it becomes
+  `refunded`, its amount comes off `amount_paid_cents` and the invoice goes back to `open` (nothing paid) or
+  `partially_paid`, under the invoice row lock; repeating it changes nothing. A partial refund, a payment we do not
+  have (including the portal's own refund of a charge it could not book) and payments from before `gateway_ref` are
+  logged and left for staff. Disputes (`charge.dispute.created`) are logged only.
+
+The reporting views carry the status (`reports.payments.status`; ReportsGO's `reports_live.payments`), so the Payments
+report shows `failed` and `refunded` rows and the collected totals leave them out. When a refund leaves the invoice with
+nothing paid (`open`), the visit's RecurringJob invoice goes from `paid` to `refunded`, which also frees the visit for a
+new invoice (`Client.InvoiceRefunded`, best effort like every mirror step). An invoice that stays `partially_paid`
+keeps its RecurringJob invoice `paid`, because RecurringJob never mirrored part payments. The reopened portal invoice
+paid again finds no sent RecurringJob invoice, so `InvoicePaid` only logs a warning until staff send a new one.
+
+## RecurringJob sync
+
+The portal can mirror its bookings into one RecurringJob_Go tenant schema. It is **off unless
+`RECURRINGJOB_DATABASE_URL` is set**; `RECURRINGJOB_SCHEMA` (a lowercase schema name) is then required, and
+`config.Load` rejects a missing or malformed one, and a schema set without the URL. With it, `cmd/api` dials a pool
+pinned to that schema, and only that schema: there is no `public` fallback, so a wrong schema fails instead of
+touching the portal's own tables of the same name (`recurringjob.Dial`). `cmd/api` passes `recurringjob.Client` to
+the services as `RecurringJobSync` and `VisitLister`; without the URL both are nil and every step is skipped.
+
+- **Direct table writes, idempotent steps.** The two databases share no transaction, so each call is its own step.
+  Migration 000020 adds `recurringjob_links` (`kind`, `local_id`, `remote_id` uuid) to map a portal customer,
+  location, service, booking or series to its RecurringJob row; `ensure` creates the row and the link on first use.
+- **What is mirrored:** a booking becomes an unconfirmed job (`BookingCreated`); a recurring series becomes one job
+  whose recurrence repeats it, and its bookings are that job's visits (`SeriesCreated`, `SeriesEnded`); a declined
+  or cancelled estimate cancels the visit's occurrence, unpaid invoices and unfinished work orders
+  (`EstimateCancelled`); a fully paid portal invoice marks the matching sent RecurringJob invoice paid
+  (`InvoicePaid`, a no-op when there is none).
+- **Best effort.** A sync step runs after the portal transaction commits; a failure is logged and never fails the
+  portal action. shortcut: no retry or outbox; add an outbox table if the two sides drift apart.
+- **`GET /visits`** (customer session; route exists only when connected) lists the customer's jobs from
+  RecurringJob, newest first, in the usual `{"data": [...]}` envelope but with no `next_cursor`. shortcut: the
+  newest 100 jobs, and a recurring job shows only its first date; expand occurrences and add a cursor when the
+  portal needs a calendar.
+- **Series it cannot repeat exactly are refused when booked** (`RecurringJobSync.CheckSeries`, a 400): a monthly
+  series on day 29-31 and a yearly one on 29 February, which RecurringJob clamps and the portal skips.
+- **Known limits:**
+  - Two first uses of a portal row that race both create a RecurringJob row; the link keeps one and both callers
+    use it, so jobs stay together, but the other row is left behind. A failure between creating a row and writing
+    its link does the same. Add an advisory lock or an outbox if staff ever trip over the leftovers.
+  - A payment made while the RecurringJob invoice is still a draft is only logged, never replayed.
+  - The RecurringJob customer, location and service rows are copied once, at first use; a later edit of the portal
+    row is not sent. Likewise a series' rule is copied at booking, so editing the service's repeat afterwards
+    changes the portal's jobs but not RecurringJob's rule.
+  - Ending a series ends its RecurringJob rule on the day of the last live booking the portal already placed, not
+    on today.
 
 ## Out of scope
 

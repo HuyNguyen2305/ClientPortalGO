@@ -203,6 +203,81 @@ func (_c *MockInvoiceBooker_PaymentRecorded_Call) RunAndReturn(run func(ctx cont
 	return _c
 }
 
+// RecordFailedPayment provides a mock function for the type MockInvoiceBooker
+func (_mock *MockInvoiceBooker) RecordFailedPayment(ctx context.Context, customerID int64, invoiceID int64, amountCents int64, src model.PaymentSource) error {
+	ret := _mock.Called(ctx, customerID, invoiceID, amountCents, src)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RecordFailedPayment")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int64, int64, model.PaymentSource) error); ok {
+		r0 = returnFunc(ctx, customerID, invoiceID, amountCents, src)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockInvoiceBooker_RecordFailedPayment_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RecordFailedPayment'
+type MockInvoiceBooker_RecordFailedPayment_Call struct {
+	*mock.Call
+}
+
+// RecordFailedPayment is a helper method to define mock.On call
+//   - ctx context.Context
+//   - customerID int64
+//   - invoiceID int64
+//   - amountCents int64
+//   - src model.PaymentSource
+func (_e *MockInvoiceBooker_Expecter) RecordFailedPayment(ctx any, customerID any, invoiceID any, amountCents any, src any) *MockInvoiceBooker_RecordFailedPayment_Call {
+	return &MockInvoiceBooker_RecordFailedPayment_Call{Call: _e.mock.On("RecordFailedPayment", ctx, customerID, invoiceID, amountCents, src)}
+}
+
+func (_c *MockInvoiceBooker_RecordFailedPayment_Call) Run(run func(ctx context.Context, customerID int64, invoiceID int64, amountCents int64, src model.PaymentSource)) *MockInvoiceBooker_RecordFailedPayment_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 int64
+		if args[2] != nil {
+			arg2 = args[2].(int64)
+		}
+		var arg3 int64
+		if args[3] != nil {
+			arg3 = args[3].(int64)
+		}
+		var arg4 model.PaymentSource
+		if args[4] != nil {
+			arg4 = args[4].(model.PaymentSource)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+			arg4,
+		)
+	})
+	return _c
+}
+
+func (_c *MockInvoiceBooker_RecordFailedPayment_Call) Return(err error) *MockInvoiceBooker_RecordFailedPayment_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockInvoiceBooker_RecordFailedPayment_Call) RunAndReturn(run func(ctx context.Context, customerID int64, invoiceID int64, amountCents int64, src model.PaymentSource) error) *MockInvoiceBooker_RecordFailedPayment_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // RecordPayment provides a mock function for the type MockInvoiceBooker
 func (_mock *MockInvoiceBooker) RecordPayment(ctx context.Context, customerID int64, invoiceID int64, amountCents int64, idempotencyKey string, src model.PaymentSource) (model.BillingDocument, error) {
 	ret := _mock.Called(ctx, customerID, invoiceID, amountCents, idempotencyKey, src)
@@ -289,6 +364,69 @@ func (_c *MockInvoiceBooker_RecordPayment_Call) Return(billingDocument model.Bil
 }
 
 func (_c *MockInvoiceBooker_RecordPayment_Call) RunAndReturn(run func(ctx context.Context, customerID int64, invoiceID int64, amountCents int64, idempotencyKey string, src model.PaymentSource) (model.BillingDocument, error)) *MockInvoiceBooker_RecordPayment_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RefundPayment provides a mock function for the type MockInvoiceBooker
+func (_mock *MockInvoiceBooker) RefundPayment(ctx context.Context, ref string, refundedCents int64) error {
+	ret := _mock.Called(ctx, ref, refundedCents)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RefundPayment")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, int64) error); ok {
+		r0 = returnFunc(ctx, ref, refundedCents)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockInvoiceBooker_RefundPayment_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RefundPayment'
+type MockInvoiceBooker_RefundPayment_Call struct {
+	*mock.Call
+}
+
+// RefundPayment is a helper method to define mock.On call
+//   - ctx context.Context
+//   - ref string
+//   - refundedCents int64
+func (_e *MockInvoiceBooker_Expecter) RefundPayment(ctx any, ref any, refundedCents any) *MockInvoiceBooker_RefundPayment_Call {
+	return &MockInvoiceBooker_RefundPayment_Call{Call: _e.mock.On("RefundPayment", ctx, ref, refundedCents)}
+}
+
+func (_c *MockInvoiceBooker_RefundPayment_Call) Run(run func(ctx context.Context, ref string, refundedCents int64)) *MockInvoiceBooker_RefundPayment_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 int64
+		if args[2] != nil {
+			arg2 = args[2].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockInvoiceBooker_RefundPayment_Call) Return(err error) *MockInvoiceBooker_RefundPayment_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockInvoiceBooker_RefundPayment_Call) RunAndReturn(run func(ctx context.Context, ref string, refundedCents int64) error) *MockInvoiceBooker_RefundPayment_Call {
 	_c.Call.Return(run)
 	return _c
 }

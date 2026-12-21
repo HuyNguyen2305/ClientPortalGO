@@ -101,6 +101,18 @@ func (r *Customers) StripeID(ctx context.Context, id int64) (string, error) {
 	return sid, nil
 }
 
+// CustomerIDByStripeID returns the customer linked to a Stripe customer id, or model.ErrNotFound.
+func (r *Customers) CustomerIDByStripeID(ctx context.Context, stripeID string) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var id int64
+	err := r.db.QueryRow(ctx, `SELECT id FROM customers WHERE stripe_customer_id = $1`, stripeID).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("find customer of stripe customer: %w", mapErr(err))
+	}
+	return id, nil
+}
+
 // SetStripeID links the customer to a Stripe customer.
 func (r *Customers) SetStripeID(ctx context.Context, id int64, stripeID string) error {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)

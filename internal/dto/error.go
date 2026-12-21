@@ -5,6 +5,9 @@ package dto
 type ErrorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// PaymentIntentID and ClientSecret are set only for code action_required: what the browser confirms with the bank.
+	PaymentIntentID string `json:"payment_intent_id,omitempty"`
+	ClientSecret    string `json:"client_secret,omitempty"`
 }
 
 // ErrorResponse is the body of every non-2xx response.

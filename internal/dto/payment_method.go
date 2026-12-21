@@ -21,6 +21,11 @@ type PayRequest struct {
 	PaymentMethodID string `json:"payment_method_id" binding:"required,max=255"`
 }
 
+// ConfirmPayRequest is the body for booking a card payment the cardholder confirmed with their bank.
+type ConfirmPayRequest struct {
+	PaymentIntentID string `json:"payment_intent_id" binding:"required,max=255"`
+}
+
 // SetupIntentResponse carries the secret Stripe.js needs to save a card.
 type SetupIntentResponse struct {
 	ClientSecret string `json:"client_secret"`

@@ -18,6 +18,7 @@ import (
 	"clientportal/internal/config"
 	"clientportal/internal/mail"
 	"clientportal/internal/payment"
+	"clientportal/internal/recurringjob"
 	"clientportal/internal/service"
 )
 
@@ -60,13 +61,24 @@ func run(log *slog.Logger) error {
 	// A nil gateway keeps the saved-card routes off; assign only when the key is set, so the interface is not a typed nil.
 	var gw service.PaymentGateway
 	if cfg.StripeAPIKey != "" {
-		gw = payment.NewStripe(cfg.StripeAPIKey, "https://api.stripe.com")
+		gw = payment.NewStripe(cfg.StripeAPIKey, "https://api.stripe.com").WithCurrency(cfg.StripeCurrency)
+	}
+
+	// A nil client leaves the RecurringJob_Go sync and /visits off.
+	var rj *recurringjob.Client
+	if cfg.RecurringJobURL != "" {
+		rjPool, err := recurringjob.Dial(ctx, cfg.RecurringJobURL, cfg.RecurringJobSchema, cfg.DBMaxConns)
+		if err != nil {
+			return err
+		}
+		defer rjPool.Close()
+		rj = recurringjob.New(rjPool, pool, cfg.Hours.Loc, cfg.QueryTimeout)
 	}
 
 	gin.SetMode(gin.ReleaseMode)
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           app.New(pool, cfg, log, gw, mailer),
+		Handler:           app.New(pool, cfg, log, gw, mailer, rj),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
