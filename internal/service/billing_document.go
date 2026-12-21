@@ -34,6 +34,13 @@ type BillingDocumentRepository interface {
 	// HasPaymentKey reports whether the invoice already has a payment recorded under the key.
 	HasPaymentKey(ctx context.Context, documentID int64, key string) (bool, error)
 	ListPayments(ctx context.Context, documentID int64) ([]model.Payment, error)
+	// AddFailedPayment records a card attempt that did not go through, without touching the invoice. A repeat of the
+	// same src.GatewayRef is ignored.
+	AddFailedPayment(ctx context.Context, documentID, amountCents int64, src model.PaymentSource) error
+	// PaymentByRef finds the paid or refunded payment taken under the card processor's reference, or ErrNotFound.
+	PaymentByRef(ctx context.Context, ref string) (model.PaymentLink, error)
+	// MarkPaymentRefunded marks the payment refunded and takes its amount off the invoice, which moves to newStatus.
+	MarkPaymentRefunded(ctx context.Context, paymentID, documentID, amountCents int64, newStatus model.Status) error
 	// Balance sums the balance due over the customer's open and partially paid invoices.
 	Balance(ctx context.Context, customerID int64, locationID *int64) (int64, error)
 
@@ -314,6 +321,64 @@ func (s *BillingDocumentService) RecordPayment(ctx context.Context, customerID, 
 		mirror(ctx, s.sync, "invoice paid", func(ctx context.Context, r RecurringJobSync) error { return r.InvoicePaid(ctx, invoiceID) })
 	}
 	return doc, err
+}
+
+// RecordFailedPayment keeps a card attempt that failed, for reports. The invoice does not change.
+func (s *BillingDocumentService) RecordFailedPayment(ctx context.Context, customerID, invoiceID, amountCents int64, src model.PaymentSource) error {
+	if _, err := s.docs.Get(ctx, customerID, model.ParentInvoice, invoiceID); err != nil {
+		return fmt.Errorf("record failed payment: %w", err)
+	}
+	src.Method = model.MethodCard
+	if err := s.docs.AddFailedPayment(ctx, invoiceID, amountCents, src); err != nil {
+		return fmt.Errorf("record failed payment: %w", err)
+	}
+	return nil
+}
+
+// RefundPayment marks the payment taken under ref refunded and reopens the invoice's balance by its amount, when the
+// refund covers all of it (refundedCents is the total refunded on the charge). A payment that is not ours is
+// ErrNotFound; a partial refund is ErrConflict, left for staff. Repeating it changes nothing.
+func (s *BillingDocumentService) RefundPayment(ctx context.Context, ref string, refundedCents int64) error {
+	link, err := s.docs.PaymentByRef(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("refund payment: %w", err)
+	}
+	if link.Status == model.PaymentRefunded {
+		return nil
+	}
+	if refundedCents < link.AmountCents {
+		return fmt.Errorf("%w: %d of %d refunded; a partial refund is left to staff", model.ErrConflict, refundedCents, link.AmountCents)
+	}
+	reopened := false // the invoice has no money left, which is when the RecurringJob invoice is refunded too
+	err = s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
+		doc, err := tx.GetForUpdate(ctx, link.CustomerID, model.ParentInvoice, link.DocumentID)
+		if err != nil {
+			return err
+		}
+		again, err := tx.PaymentByRef(ctx, ref) // a concurrent event may have refunded it while we waited for the lock
+		if err != nil || again.Status == model.PaymentRefunded {
+			return err
+		}
+		next := model.StatusOpen
+		if doc.AmountPaidCents-link.AmountCents > 0 {
+			next = model.StatusPartiallyPaid
+		}
+		if !model.CanTransition(model.ParentInvoice, doc.Status, next) {
+			return fmt.Errorf("%w: a %s invoice cannot take a refund", model.ErrConflict, doc.Status)
+		}
+		reopened = next == model.StatusOpen
+		return tx.MarkPaymentRefunded(ctx, link.PaymentID, link.DocumentID, link.AmountCents, next)
+	})
+	if err != nil {
+		return fmt.Errorf("refund payment: %w", err)
+	}
+	// RecurringJob never mirrored part payments, so an invoice still partly paid stays paid there.
+	if reopened {
+		mirror(ctx, s.sync, "invoice refunded", func(ctx context.Context, r RecurringJobSync) error {
+			return r.InvoiceRefunded(ctx, link.DocumentID)
+		})
+	}
+	return nil
 }
 
 // PaymentRecorded reports whether one of the customer's invoices already has a payment under the key.

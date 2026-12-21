@@ -11,6 +11,7 @@ import (
 
 	"clientportal/internal/config"
 	"clientportal/internal/handler"
+	"clientportal/internal/payment"
 	"clientportal/internal/recurringjob"
 	"clientportal/internal/repository"
 	"clientportal/internal/service"
@@ -34,8 +35,14 @@ func New(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger, gw service.Pay
 		visits = rj
 	}
 	var paymentMethods *service.PaymentMethodService
+	var stripeWebhook handler.SignatureVerifier
 	if gw != nil {
 		paymentMethods = service.NewPaymentMethodService(customers, gw, invoices)
+		if cfg.StripeWebhookSecret != "" {
+			stripeWebhook = func(header string, body []byte) error {
+				return payment.VerifySignature(cfg.StripeWebhookSecret, header, body, time.Now())
+			}
+		}
 	}
 	return handler.NewRouter(handler.Deps{
 		Log:            log,
@@ -49,6 +56,7 @@ func New(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger, gw service.Pay
 		Bookings:       bookings,
 		Visits:         visits,
 		PaymentMethods: paymentMethods,
+		StripeWebhook:  stripeWebhook,
 		TrustedProxies: cfg.TrustedProxies,
 	})
 }

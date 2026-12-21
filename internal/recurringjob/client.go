@@ -305,6 +305,36 @@ func (c *Client) InvoicePaid(ctx context.Context, invoiceID int64) error {
 	return nil
 }
 
+// InvoiceRefunded marks the RecurringJob invoice of a portal invoice whose money all went back refunded, which also
+// frees the visit for a new invoice. It does nothing to an invoice that is not paid: one still sent or in draft was
+// never paid there, and a refunded one is a repeat.
+func (c *Client) InvoiceRefunded(ctx context.Context, invoiceID int64) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	job, date, ok, err := c.visitOf(ctx, `SELECT b.id, b.series_id, b.starts_at FROM billing_documents d
+		JOIN bookings b ON b.estimate_id = d.converted_from_id WHERE d.id = $1`, invoiceID)
+	if err != nil || !ok {
+		return err
+	}
+	tag, err := c.rj.Exec(ctx, `UPDATE customer_documents SET status = 'refunded', refunded_at = now(), updated_at = now()
+		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date = $2::date AND status = 'paid'`, job, date)
+	if err != nil {
+		return fmt.Errorf("recurringjob invoice refunded: %w", err)
+	}
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	var refunded bool
+	if err := c.rj.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_documents
+		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date = $2::date AND status = 'refunded')`, job, date).Scan(&refunded); err != nil {
+		return fmt.Errorf("recurringjob invoice refunded: %w", err)
+	}
+	if !refunded {
+		slog.WarnContext(ctx, "recurringjob has no paid invoice to mark refunded", "portal_invoice", invoiceID, "job", job, "date", date)
+	}
+	return nil
+}
+
 // Visits lists a customer's jobs from RecurringJob, newest first. A job that was never mirrored gives none.
 // shortcut: the newest 100 jobs, and a recurring job shows only its first date; expand occurrences when the
 // portal needs a calendar.

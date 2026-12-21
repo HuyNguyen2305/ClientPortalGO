@@ -25,6 +25,10 @@ func TestCanTransition(t *testing.T) {
 			{model.StatusOpen, model.StatusPaid}:                   true,
 			{model.StatusPartiallyPaid, model.StatusPartiallyPaid}: true,
 			{model.StatusPartiallyPaid, model.StatusPaid}:          true,
+			// a refunded payment reopens the balance
+			{model.StatusPartiallyPaid, model.StatusOpen}: true,
+			{model.StatusPaid, model.StatusOpen}:          true,
+			{model.StatusPaid, model.StatusPartiallyPaid}: true,
 		},
 		model.ParentEstimate: {
 			{model.StatusDraft, model.StatusOpen}:    true,

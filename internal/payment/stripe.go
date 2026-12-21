@@ -18,12 +18,22 @@ import (
 // Stripe is a service.PaymentGateway over Stripe's REST API (https://docs.stripe.com/api), without the SDK.
 type Stripe struct {
 	apiKey, baseURL string
+	currency        string // lower-case ISO code of a two-decimal currency
 	client          *http.Client
 }
 
 // NewStripe returns a Stripe gateway. baseURL is the API root, e.g. https://api.stripe.com.
 func NewStripe(apiKey, baseURL string) *Stripe {
-	return &Stripe{apiKey: apiKey, baseURL: baseURL, client: &http.Client{Timeout: 10 * time.Second}}
+	return &Stripe{apiKey: apiKey, baseURL: baseURL, currency: "usd", client: &http.Client{Timeout: 10 * time.Second}}
+}
+
+// WithCurrency sets the currency charges are made in; an empty code keeps US dollars. Amounts are whole cents, so the
+// code must be a two-decimal currency (config checks that).
+func (s *Stripe) WithCurrency(code string) *Stripe {
+	if code != "" {
+		s.currency = code
+	}
+	return s
 }
 
 // do sends one request and decodes the JSON answer into out. idemKey, when set, makes a retry replay the first answer
@@ -55,10 +65,19 @@ func (s *Stripe) do(ctx context.Context, method, path string, form url.Values, i
 	if resp.StatusCode == http.StatusPaymentRequired {
 		var e struct {
 			Error struct {
-				Message string `json:"message"`
+				Code          string `json:"code"`
+				Message       string `json:"message"`
+				PaymentIntent struct {
+					ID           string `json:"id"`
+					ClientSecret string `json:"client_secret"`
+				} `json:"payment_intent"`
 			} `json:"error"`
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&e)
+		// An off-session charge that needs the cardholder fails with this code and hands back the intent to confirm.
+		if e.Error.Code == "authentication_required" && e.Error.PaymentIntent.ID != "" {
+			return &model.ActionRequired{IntentID: e.Error.PaymentIntent.ID, ClientSecret: e.Error.PaymentIntent.ClientSecret}
+		}
 		return fmt.Errorf("%w: %s", model.ErrPaymentFailed, e.Error.Message)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -91,25 +110,41 @@ func (s *Stripe) CreateSetupIntent(ctx context.Context, gatewayCustomerID string
 	return out.ClientSecret, err
 }
 
-// ListCards returns the customer's cards. shortcut: first 100 only, page with starting_after when a customer needs more.
+// maxCardPages bounds ListCards, so a bad answer cannot loop it forever. shortcut: 10 pages of 100, so cards past the
+// thousandth are not seen; raise it if a customer ever has that many.
+const maxCardPages = 10
+
+// ListCards returns all of the customer's cards, a page of 100 at a time.
 func (s *Stripe) ListCards(ctx context.Context, gatewayCustomerID string) ([]model.Card, error) {
-	var out struct {
-		Data []struct {
-			ID   string `json:"id"`
-			Card struct {
-				Brand    string `json:"brand"`
-				Last4    string `json:"last4"`
-				ExpMonth int    `json:"exp_month"`
-				ExpYear  int    `json:"exp_year"`
-			} `json:"card"`
-		} `json:"data"`
-	}
-	if err := s.do(ctx, http.MethodGet, "/v1/payment_methods", url.Values{"customer": {gatewayCustomerID}, "type": {"card"}, "limit": {"100"}}, "", &out); err != nil {
-		return nil, err
-	}
-	cards := make([]model.Card, 0, len(out.Data))
-	for _, d := range out.Data {
-		cards = append(cards, model.Card{ID: d.ID, Brand: d.Card.Brand, Last4: d.Card.Last4, ExpMonth: d.Card.ExpMonth, ExpYear: d.Card.ExpYear})
+	cards := []model.Card{}
+	after := ""
+	for range maxCardPages {
+		var out struct {
+			Data []struct {
+				ID   string `json:"id"`
+				Card struct {
+					Brand    string `json:"brand"`
+					Last4    string `json:"last4"`
+					ExpMonth int    `json:"exp_month"`
+					ExpYear  int    `json:"exp_year"`
+				} `json:"card"`
+			} `json:"data"`
+			HasMore bool `json:"has_more"`
+		}
+		form := url.Values{"customer": {gatewayCustomerID}, "type": {"card"}, "limit": {"100"}}
+		if after != "" {
+			form.Set("starting_after", after)
+		}
+		if err := s.do(ctx, http.MethodGet, "/v1/payment_methods", form, "", &out); err != nil {
+			return nil, err
+		}
+		for _, d := range out.Data {
+			cards = append(cards, model.Card{ID: d.ID, Brand: d.Card.Brand, Last4: d.Card.Last4, ExpMonth: d.Card.ExpMonth, ExpYear: d.Card.ExpYear})
+		}
+		if !out.HasMore || len(out.Data) == 0 {
+			break
+		}
+		after = out.Data[len(out.Data)-1].ID
 	}
 	return cards, nil
 }
@@ -119,23 +154,29 @@ func (s *Stripe) DetachCard(ctx context.Context, cardID string) error {
 	return s.do(ctx, http.MethodPost, "/v1/payment_methods/"+url.PathEscape(cardID)+"/detach", url.Values{}, "", &struct{}{})
 }
 
-// Charge confirms a payment intent off session and returns its id. shortcut: US dollars only, change when the
-// business bills in another currency. A card that needs bank confirmation leaves the intent unsucceeded, so it fails.
-func (s *Stripe) Charge(ctx context.Context, gatewayCustomerID, cardID string, amountCents int64, key string) (string, error) {
+// Charge confirms a payment intent off session and returns its id, in the configured currency (US dollars by default).
+// A card that needs bank confirmation is a *model.ActionRequired. invoiceID is
+// kept on the intent, so the confirm step can tell which invoice it paid.
+func (s *Stripe) Charge(ctx context.Context, gatewayCustomerID, cardID string, amountCents, invoiceID int64, key string) (string, error) {
 	var out struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
+		ID           string `json:"id"`
+		Status       string `json:"status"`
+		ClientSecret string `json:"client_secret"`
 	}
 	err := s.do(ctx, http.MethodPost, "/v1/payment_intents", url.Values{
-		"amount":         {strconv.FormatInt(amountCents, 10)},
-		"currency":       {"usd"},
-		"customer":       {gatewayCustomerID},
-		"payment_method": {cardID},
-		"confirm":        {"true"},
-		"off_session":    {"true"},
+		"amount":               {strconv.FormatInt(amountCents, 10)},
+		"currency":             {s.currency},
+		"customer":             {gatewayCustomerID},
+		"payment_method":       {cardID},
+		"confirm":              {"true"},
+		"off_session":          {"true"},
+		"metadata[invoice_id]": {strconv.FormatInt(invoiceID, 10)},
 	}, key, &out)
 	if err != nil {
 		return "", err
+	}
+	if out.Status == "requires_action" {
+		return "", &model.ActionRequired{IntentID: out.ID, ClientSecret: out.ClientSecret}
 	}
 	if out.Status != "succeeded" {
 		return "", fmt.Errorf("%w: payment is %s", model.ErrPaymentFailed, out.Status)
@@ -154,6 +195,31 @@ func (s *Stripe) Charge(ctx context.Context, gatewayCustomerID, cardID string, a
 		return "", fmt.Errorf("%w: this charge was already refunded, pay again with a new key", model.ErrPaymentFailed)
 	}
 	return out.ID, nil
+}
+
+// GetIntent reads a payment intent, to check what the browser confirmed.
+func (s *Stripe) GetIntent(ctx context.Context, id string) (model.PaymentIntent, error) {
+	var out struct {
+		ID            string            `json:"id"`
+		Status        string            `json:"status"`
+		Amount        int64             `json:"amount"`
+		Customer      string            `json:"customer"`
+		PaymentMethod string            `json:"payment_method"`
+		Metadata      map[string]string `json:"metadata"`
+		LatestCharge  *struct {
+			AmountRefunded int64 `json:"amount_refunded"`
+		} `json:"latest_charge"`
+	}
+	if err := s.do(ctx, http.MethodGet, "/v1/payment_intents/"+url.PathEscape(id), url.Values{"expand[]": {"latest_charge"}}, "", &out); err != nil {
+		return model.PaymentIntent{}, err
+	}
+	invoiceID, _ := strconv.ParseInt(out.Metadata["invoice_id"], 10, 64) // absent or malformed is 0: no invoice
+	in := model.PaymentIntent{ID: out.ID, Status: out.Status, AmountCents: out.Amount, GatewayCustomer: out.Customer,
+		CardID: out.PaymentMethod, InvoiceID: invoiceID}
+	if out.LatestCharge != nil {
+		in.RefundedCents = out.LatestCharge.AmountRefunded
+	}
+	return in, nil
 }
 
 // Refund gives back the whole payment intent ref. A refund that failed is an error; one still pending is on its way.

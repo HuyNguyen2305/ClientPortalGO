@@ -49,6 +49,75 @@ func (_m *MockBillingDocumentRepository) EXPECT() *MockBillingDocumentRepository
 	return &MockBillingDocumentRepository_Expecter{mock: &_m.Mock}
 }
 
+// AddFailedPayment provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) AddFailedPayment(ctx context.Context, documentID int64, amountCents int64, src model.PaymentSource) error {
+	ret := _mock.Called(ctx, documentID, amountCents, src)
+
+	if len(ret) == 0 {
+		panic("no return value specified for AddFailedPayment")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int64, model.PaymentSource) error); ok {
+		r0 = returnFunc(ctx, documentID, amountCents, src)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockBillingDocumentRepository_AddFailedPayment_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'AddFailedPayment'
+type MockBillingDocumentRepository_AddFailedPayment_Call struct {
+	*mock.Call
+}
+
+// AddFailedPayment is a helper method to define mock.On call
+//   - ctx context.Context
+//   - documentID int64
+//   - amountCents int64
+//   - src model.PaymentSource
+func (_e *MockBillingDocumentRepository_Expecter) AddFailedPayment(ctx any, documentID any, amountCents any, src any) *MockBillingDocumentRepository_AddFailedPayment_Call {
+	return &MockBillingDocumentRepository_AddFailedPayment_Call{Call: _e.mock.On("AddFailedPayment", ctx, documentID, amountCents, src)}
+}
+
+func (_c *MockBillingDocumentRepository_AddFailedPayment_Call) Run(run func(ctx context.Context, documentID int64, amountCents int64, src model.PaymentSource)) *MockBillingDocumentRepository_AddFailedPayment_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 int64
+		if args[2] != nil {
+			arg2 = args[2].(int64)
+		}
+		var arg3 model.PaymentSource
+		if args[3] != nil {
+			arg3 = args[3].(model.PaymentSource)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_AddFailedPayment_Call) Return(err error) *MockBillingDocumentRepository_AddFailedPayment_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_AddFailedPayment_Call) RunAndReturn(run func(ctx context.Context, documentID int64, amountCents int64, src model.PaymentSource) error) *MockBillingDocumentRepository_AddFailedPayment_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // AddPayment provides a mock function for the type MockBillingDocumentRepository
 func (_mock *MockBillingDocumentRepository) AddPayment(ctx context.Context, documentID int64, amountCents int64, newStatus model.Status, idempotencyKey string, src model.PaymentSource) error {
 	ret := _mock.Called(ctx, documentID, amountCents, newStatus, idempotencyKey, src)
@@ -1937,6 +2006,147 @@ func (_c *MockBillingDocumentRepository_LockSeries_Call) Return(seriesRun model.
 }
 
 func (_c *MockBillingDocumentRepository_LockSeries_Call) RunAndReturn(run func(ctx context.Context, id int64) (model.SeriesRun, error)) *MockBillingDocumentRepository_LockSeries_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// MarkPaymentRefunded provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) MarkPaymentRefunded(ctx context.Context, paymentID int64, documentID int64, amountCents int64, newStatus model.Status) error {
+	ret := _mock.Called(ctx, paymentID, documentID, amountCents, newStatus)
+
+	if len(ret) == 0 {
+		panic("no return value specified for MarkPaymentRefunded")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int64, int64, model.Status) error); ok {
+		r0 = returnFunc(ctx, paymentID, documentID, amountCents, newStatus)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockBillingDocumentRepository_MarkPaymentRefunded_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'MarkPaymentRefunded'
+type MockBillingDocumentRepository_MarkPaymentRefunded_Call struct {
+	*mock.Call
+}
+
+// MarkPaymentRefunded is a helper method to define mock.On call
+//   - ctx context.Context
+//   - paymentID int64
+//   - documentID int64
+//   - amountCents int64
+//   - newStatus model.Status
+func (_e *MockBillingDocumentRepository_Expecter) MarkPaymentRefunded(ctx any, paymentID any, documentID any, amountCents any, newStatus any) *MockBillingDocumentRepository_MarkPaymentRefunded_Call {
+	return &MockBillingDocumentRepository_MarkPaymentRefunded_Call{Call: _e.mock.On("MarkPaymentRefunded", ctx, paymentID, documentID, amountCents, newStatus)}
+}
+
+func (_c *MockBillingDocumentRepository_MarkPaymentRefunded_Call) Run(run func(ctx context.Context, paymentID int64, documentID int64, amountCents int64, newStatus model.Status)) *MockBillingDocumentRepository_MarkPaymentRefunded_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 int64
+		if args[2] != nil {
+			arg2 = args[2].(int64)
+		}
+		var arg3 int64
+		if args[3] != nil {
+			arg3 = args[3].(int64)
+		}
+		var arg4 model.Status
+		if args[4] != nil {
+			arg4 = args[4].(model.Status)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+			arg4,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_MarkPaymentRefunded_Call) Return(err error) *MockBillingDocumentRepository_MarkPaymentRefunded_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_MarkPaymentRefunded_Call) RunAndReturn(run func(ctx context.Context, paymentID int64, documentID int64, amountCents int64, newStatus model.Status) error) *MockBillingDocumentRepository_MarkPaymentRefunded_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// PaymentByRef provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) PaymentByRef(ctx context.Context, ref string) (model.PaymentLink, error) {
+	ret := _mock.Called(ctx, ref)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PaymentByRef")
+	}
+
+	var r0 model.PaymentLink
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) (model.PaymentLink, error)); ok {
+		return returnFunc(ctx, ref)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) model.PaymentLink); ok {
+		r0 = returnFunc(ctx, ref)
+	} else {
+		r0 = ret.Get(0).(model.PaymentLink)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = returnFunc(ctx, ref)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockBillingDocumentRepository_PaymentByRef_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PaymentByRef'
+type MockBillingDocumentRepository_PaymentByRef_Call struct {
+	*mock.Call
+}
+
+// PaymentByRef is a helper method to define mock.On call
+//   - ctx context.Context
+//   - ref string
+func (_e *MockBillingDocumentRepository_Expecter) PaymentByRef(ctx any, ref any) *MockBillingDocumentRepository_PaymentByRef_Call {
+	return &MockBillingDocumentRepository_PaymentByRef_Call{Call: _e.mock.On("PaymentByRef", ctx, ref)}
+}
+
+func (_c *MockBillingDocumentRepository_PaymentByRef_Call) Run(run func(ctx context.Context, ref string)) *MockBillingDocumentRepository_PaymentByRef_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_PaymentByRef_Call) Return(paymentLink model.PaymentLink, err error) *MockBillingDocumentRepository_PaymentByRef_Call {
+	_c.Call.Return(paymentLink, err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_PaymentByRef_Call) RunAndReturn(run func(ctx context.Context, ref string) (model.PaymentLink, error)) *MockBillingDocumentRepository_PaymentByRef_Call {
 	_c.Call.Return(run)
 	return _c
 }

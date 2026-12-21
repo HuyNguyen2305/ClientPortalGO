@@ -185,3 +185,137 @@ func TestBillingDocumentService_List(t *testing.T) {
 		assert.Nil(t, next)
 	})
 }
+
+func TestRecordFailedPayment(t *testing.T) {
+	src := model.PaymentSource{CardBrand: "visa", CardLast4: "4242", GatewayRef: "pi_1"}
+
+	t.Run("keeps the attempt as a card payment, without touching the invoice", func(t *testing.T) {
+		f := newDocFixture(t)
+		f.docs.EXPECT().Get(mock.Anything, custID, model.ParentInvoice, int64(9)).Return(model.BillingDocument{ID: 9, Status: model.StatusOpen}, nil)
+		f.docs.EXPECT().AddFailedPayment(mock.Anything, int64(9), int64(5000),
+			model.PaymentSource{Method: model.MethodCard, CardBrand: "visa", CardLast4: "4242", GatewayRef: "pi_1"}).Return(nil)
+		require.NoError(t, f.svc.RecordFailedPayment(context.Background(), custID, 9, 5000, src))
+	})
+
+	t.Run("someone else's invoice is not found and nothing is kept", func(t *testing.T) {
+		f := newDocFixture(t)
+		f.docs.EXPECT().Get(mock.Anything, custID, model.ParentInvoice, int64(9)).Return(model.BillingDocument{}, model.ErrNotFound)
+		assert.ErrorIs(t, f.svc.RecordFailedPayment(context.Background(), custID, 9, 5000, src), model.ErrNotFound)
+	})
+}
+
+func TestRefundPayment(t *testing.T) {
+	link := func(status string) model.PaymentLink {
+		return model.PaymentLink{PaymentID: 7, DocumentID: 9, CustomerID: custID, AmountCents: 5000, Status: status}
+	}
+	tests := []struct {
+		name       string
+		link       model.PaymentLink
+		refunded   int64
+		invoice    model.BillingDocument
+		wantStatus model.Status // the invoice's new status when it is written
+		wantErr    error
+	}{
+		{"a full refund of the only payment reopens the invoice", link("paid"), 5000,
+			model.BillingDocument{ID: 9, Status: model.StatusPaid, TotalCents: 5000, AmountPaidCents: 5000}, model.StatusOpen, nil},
+		{"a full refund of one of two payments leaves it partially paid", link("paid"), 5000,
+			model.BillingDocument{ID: 9, Status: model.StatusPaid, TotalCents: 8000, AmountPaidCents: 8000}, model.StatusPartiallyPaid, nil},
+		{"a partially paid invoice reopens when its only payment goes back", link("paid"), 5000,
+			model.BillingDocument{ID: 9, Status: model.StatusPartiallyPaid, TotalCents: 8000, AmountPaidCents: 5000}, model.StatusOpen, nil},
+		{"a refund of more than the payment still counts as full", link("paid"), 6000,
+			model.BillingDocument{ID: 9, Status: model.StatusPaid, TotalCents: 5000, AmountPaidCents: 5000}, model.StatusOpen, nil},
+		{"a partial refund is left to staff", link("paid"), 2000, model.BillingDocument{}, "", model.ErrConflict},
+		{"an invoice that cannot take a refund is a conflict", link("paid"), 5000,
+			model.BillingDocument{ID: 9, Status: model.StatusVoid, TotalCents: 5000, AmountPaidCents: 5000}, "", model.ErrConflict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newDocFixture(t)
+			f.docs.EXPECT().PaymentByRef(mock.Anything, "pi_1").Return(tt.link, nil)
+			if tt.invoice.ID != 0 {
+				f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentInvoice, int64(9)).Return(tt.invoice, nil)
+			}
+			if tt.wantStatus != "" {
+				f.docs.EXPECT().MarkPaymentRefunded(mock.Anything, int64(7), int64(9), int64(5000), tt.wantStatus).Return(nil)
+			}
+			err := f.svc.RefundPayment(context.Background(), "pi_1", tt.refunded)
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	t.Run("a payment that is not ours is not found", func(t *testing.T) {
+		f := newDocFixture(t)
+		f.docs.EXPECT().PaymentByRef(mock.Anything, "pi_x").Return(model.PaymentLink{}, model.ErrNotFound)
+		assert.ErrorIs(t, f.svc.RefundPayment(context.Background(), "pi_x", 5000), model.ErrNotFound)
+	})
+
+	t.Run("an already refunded payment changes nothing", func(t *testing.T) {
+		f := newDocFixture(t)
+		f.docs.EXPECT().PaymentByRef(mock.Anything, "pi_1").Return(link("refunded"), nil)
+		require.NoError(t, f.svc.RefundPayment(context.Background(), "pi_1", 5000))
+	})
+
+	t.Run("a refund that a concurrent event applied while we waited changes nothing", func(t *testing.T) {
+		f := newDocFixture(t)
+		f.docs.EXPECT().PaymentByRef(mock.Anything, "pi_1").Return(link("paid"), nil).Once()
+		f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentInvoice, int64(9)).
+			Return(model.BillingDocument{ID: 9, Status: model.StatusOpen, TotalCents: 5000}, nil)
+		f.docs.EXPECT().PaymentByRef(mock.Anything, "pi_1").Return(link("refunded"), nil).Once()
+		require.NoError(t, f.svc.RefundPayment(context.Background(), "pi_1", 5000))
+	})
+}
+
+func TestRefundPaymentMirrorsToRecurringJobOnlyWhenNothingIsLeftPaid(t *testing.T) {
+	paid := model.PaymentLink{PaymentID: 7, DocumentID: 9, CustomerID: custID, AmountCents: 5000, Status: "paid"}
+	tests := []struct {
+		name       string
+		invoice    model.BillingDocument
+		wantStatus model.Status
+		mirrors    bool
+	}{
+		{"all the money back reopens the invoice and refunds the RecurringJob one",
+			model.BillingDocument{ID: 9, Status: model.StatusPaid, TotalCents: 5000, AmountPaidCents: 5000}, model.StatusOpen, true},
+		{"money still paid keeps the RecurringJob invoice paid",
+			model.BillingDocument{ID: 9, Status: model.StatusPaid, TotalCents: 8000, AmountPaidCents: 8000}, model.StatusPartiallyPaid, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newDocFixture(t)
+			sync := mocks.NewMockRecurringJobSync(t)
+			f.svc.WithRecurringJob(sync)
+			f.docs.EXPECT().PaymentByRef(mock.Anything, "pi_1").Return(paid, nil)
+			f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentInvoice, int64(9)).Return(tt.invoice, nil)
+			f.docs.EXPECT().MarkPaymentRefunded(mock.Anything, int64(7), int64(9), int64(5000), tt.wantStatus).Return(nil)
+			if tt.mirrors {
+				sync.EXPECT().InvoiceRefunded(mock.Anything, int64(9)).Return(nil).Once()
+			}
+			require.NoError(t, f.svc.RefundPayment(context.Background(), "pi_1", 5000))
+		})
+	}
+
+	t.Run("a failed mirror does not fail the refund", func(t *testing.T) {
+		f := newDocFixture(t)
+		sync := mocks.NewMockRecurringJobSync(t)
+		f.svc.WithRecurringJob(sync)
+		f.docs.EXPECT().PaymentByRef(mock.Anything, "pi_1").Return(paid, nil)
+		f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentInvoice, int64(9)).
+			Return(model.BillingDocument{ID: 9, Status: model.StatusPaid, TotalCents: 5000, AmountPaidCents: 5000}, nil)
+		f.docs.EXPECT().MarkPaymentRefunded(mock.Anything, int64(7), int64(9), int64(5000), model.StatusOpen).Return(nil)
+		sync.EXPECT().InvoiceRefunded(mock.Anything, int64(9)).Return(errors.New("recurringjob down"))
+		require.NoError(t, f.svc.RefundPayment(context.Background(), "pi_1", 5000))
+	})
+
+	t.Run("a repeated event mirrors nothing", func(t *testing.T) {
+		f := newDocFixture(t)
+		sync := mocks.NewMockRecurringJobSync(t) // no expectations: any call fails the test
+		f.svc.WithRecurringJob(sync)
+		done := paid
+		done.Status = "refunded"
+		f.docs.EXPECT().PaymentByRef(mock.Anything, "pi_1").Return(done, nil)
+		require.NoError(t, f.svc.RefundPayment(context.Background(), "pi_1", 5000))
+	})
+}

@@ -119,6 +119,8 @@ func TestPaymentMethodService_PayInvoice(t *testing.T) {
 		{"paid is a conflict and never charged", model.StatusPaid, nil, nil, nil, model.ErrConflict, false, false},
 		{"void is a conflict and never charged", model.StatusVoid, nil, nil, nil, model.ErrConflict, false, false},
 		{"someone else's card is not found and never charged", model.StatusOpen, []model.Card{{ID: "pm_other"}}, nil, nil, model.ErrNotFound, false, false},
+		{"a card that needs the bank is returned with its intent, and nothing is booked", model.StatusOpen, []model.Card{{ID: "pm_1", Brand: "visa", Last4: "4242"}},
+			&model.ActionRequired{IntentID: "pi_1", ClientSecret: "secret"}, nil, model.ErrPaymentFailed, true, false},
 		{"a decline books nothing", model.StatusOpen, []model.Card{{ID: "pm_1", Brand: "visa", Last4: "4242"}}, declined, nil, model.ErrPaymentFailed, true, false},
 		{"an unknown charge failure is returned, books and refunds nothing", model.StatusOpen, []model.Card{{ID: "pm_1", Brand: "visa", Last4: "4242"}}, errTimeout, nil, errTimeout, true, false},
 		{"a booking failure after the charge is returned", model.StatusOpen, []model.Card{{ID: "pm_1", Brand: "visa", Last4: "4242"}}, nil, model.ErrConflict, model.ErrConflict, true, true},
@@ -133,7 +135,7 @@ func TestPaymentMethodService_PayInvoice(t *testing.T) {
 				gw.EXPECT().ListCards(mock.Anything, "cus_1").Return(tt.cards, nil)
 			}
 			if tt.charges {
-				gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), "invoice-9-5000-key-1").Return("pi_1", tt.chargeErr)
+				gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), int64(9), "invoice-9-5000-key-1").Return("pi_1", tt.chargeErr)
 			}
 			if tt.books {
 				inv.EXPECT().RecordPayment(mock.Anything, int64(3), int64(9), int64(5000), "key-1", visa4242).
@@ -159,7 +161,7 @@ func TestPaymentMethodService_PayInvoice_RefundFailureIsReportedWithItsKey(t *te
 	inv.EXPECT().PaymentRecorded(mock.Anything, int64(3), int64(9), "key-1").Return(false, nil)
 	links.EXPECT().StripeID(mock.Anything, int64(3)).Return("cus_1", nil)
 	gw.EXPECT().ListCards(mock.Anything, "cus_1").Return([]model.Card{{ID: "pm_1", Brand: "visa", Last4: "4242"}}, nil)
-	gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), "invoice-9-5000-key-1").Return("pi_1", nil)
+	gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), int64(9), "invoice-9-5000-key-1").Return("pi_1", nil)
 	inv.EXPECT().RecordPayment(mock.Anything, int64(3), int64(9), int64(5000), "key-1", visa4242).
 		Return(model.BillingDocument{}, model.ErrConflict)
 	refundErr := errors.New("gateway down")
@@ -179,7 +181,7 @@ func TestPaymentMethodService_PayInvoice_SameKeyOnTwoInvoicesChargesWithDifferen
 		open := model.BillingDocument{ID: id, Status: model.StatusOpen, TotalCents: 5000}
 		inv.EXPECT().Get(mock.Anything, int64(3), model.ParentInvoice, id).Return(open, nil)
 		inv.EXPECT().PaymentRecorded(mock.Anything, int64(3), id, "key-1").Return(false, nil)
-		gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), fmt.Sprintf("invoice-%d-5000-key-1", id)).Return("pi_1", nil)
+		gw.EXPECT().Charge(mock.Anything, "cus_1", "pm_1", int64(5000), id, fmt.Sprintf("invoice-%d-5000-key-1", id)).Return("pi_1", nil)
 		inv.EXPECT().RecordPayment(mock.Anything, int64(3), id, int64(5000), "key-1", visa4242).Return(open, nil)
 	}
 	svc := service.NewPaymentMethodService(links, gw, inv)
@@ -200,4 +202,143 @@ func TestPaymentMethodService_PayInvoice_RetryDoesNotChargeAgain(t *testing.T) {
 }
 
 // visa4242 is how a payment with the test cards above is booked: as a card payment with the card's summary.
-var visa4242 = model.PaymentSource{Method: model.MethodCard, CardBrand: "visa", CardLast4: "4242"}
+var visa4242 = model.PaymentSource{Method: model.MethodCard, CardBrand: "visa", CardLast4: "4242", GatewayRef: "pi_1"}
+
+func TestPaymentMethodService_ConfirmPayment(t *testing.T) {
+	visa := []model.Card{{ID: "pm_1", Brand: "visa", Last4: "4242"}}
+	intent := func(mutate func(*model.PaymentIntent)) model.PaymentIntent {
+		in := model.PaymentIntent{ID: "pi_1", Status: "succeeded", AmountCents: 5000, GatewayCustomer: "cus_1", CardID: "pm_1", InvoiceID: 9}
+		if mutate != nil {
+			mutate(&in)
+		}
+		return in
+	}
+	open := model.BillingDocument{ID: 9, Status: model.StatusOpen, TotalCents: 5000}
+	tests := []struct {
+		name    string
+		intent  model.PaymentIntent
+		invoice model.BillingDocument
+		wantErr error
+		books   bool
+		refunds bool
+	}{
+		{"a succeeded intent for this invoice is booked", intent(nil), open, nil, true, false},
+		{"another customer's gateway customer is not found", intent(func(i *model.PaymentIntent) { i.GatewayCustomer = "cus_other" }), open, model.ErrNotFound, false, false},
+		{"an intent made for another invoice is not found", intent(func(i *model.PaymentIntent) { i.InvoiceID = 10 }), open, model.ErrNotFound, false, false},
+		{"an intent the cardholder has not confirmed is a failed payment", intent(func(i *model.PaymentIntent) { i.Status = "requires_action" }), open, model.ErrPaymentFailed, false, false},
+		{"an intent already refunded is a failed payment", intent(func(i *model.PaymentIntent) { i.RefundedCents = 5000 }), open, model.ErrPaymentFailed, false, false},
+		{"a balance that changed since the charge is refunded", intent(nil),
+			model.BillingDocument{ID: 9, Status: model.StatusPartiallyPaid, TotalCents: 5000, AmountPaidCents: 1000}, model.ErrConflict, false, true},
+		{"an invoice paid since the charge is refunded", intent(nil),
+			model.BillingDocument{ID: 9, Status: model.StatusPaid, TotalCents: 5000, AmountPaidCents: 5000}, model.ErrConflict, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			links, gw, inv := mocks.NewMockGatewayLinkRepository(t), mocks.NewMockPaymentGateway(t), mocks.NewMockInvoiceBooker(t)
+			inv.EXPECT().Get(mock.Anything, int64(3), model.ParentInvoice, int64(9)).Return(tt.invoice, nil)
+			inv.EXPECT().PaymentRecorded(mock.Anything, int64(3), int64(9), "confirm-pi_1").Return(false, nil)
+			gw.EXPECT().GetIntent(mock.Anything, "pi_1").Return(tt.intent, nil)
+			links.EXPECT().StripeID(mock.Anything, int64(3)).Return("cus_1", nil)
+			gw.EXPECT().ListCards(mock.Anything, "cus_1").Return(visa, nil).Maybe() // only once the intent is the customer's
+			if tt.books {
+				inv.EXPECT().RecordPayment(mock.Anything, int64(3), int64(9), int64(5000), "confirm-pi_1", visa4242).Return(tt.invoice, nil)
+			}
+			if tt.refunds {
+				gw.EXPECT().Refund(mock.Anything, "pi_1", "invoice-9-5000-confirm-pi_1").Return(nil)
+			}
+			_, err := service.NewPaymentMethodService(links, gw, inv).ConfirmPayment(context.Background(), 3, 9, "pi_1")
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	t.Run("a booking failure refunds the charge", func(t *testing.T) {
+		links, gw, inv := mocks.NewMockGatewayLinkRepository(t), mocks.NewMockPaymentGateway(t), mocks.NewMockInvoiceBooker(t)
+		inv.EXPECT().Get(mock.Anything, int64(3), model.ParentInvoice, int64(9)).Return(open, nil)
+		inv.EXPECT().PaymentRecorded(mock.Anything, int64(3), int64(9), "confirm-pi_1").Return(false, nil)
+		gw.EXPECT().GetIntent(mock.Anything, "pi_1").Return(intent(nil), nil)
+		links.EXPECT().StripeID(mock.Anything, int64(3)).Return("cus_1", nil)
+		gw.EXPECT().ListCards(mock.Anything, "cus_1").Return(visa, nil)
+		inv.EXPECT().RecordPayment(mock.Anything, int64(3), int64(9), int64(5000), "confirm-pi_1", visa4242).Return(model.BillingDocument{}, model.ErrConflict)
+		gw.EXPECT().Refund(mock.Anything, "pi_1", "invoice-9-5000-confirm-pi_1").Return(nil)
+		_, err := service.NewPaymentMethodService(links, gw, inv).ConfirmPayment(context.Background(), 3, 9, "pi_1")
+		assert.ErrorIs(t, err, model.ErrConflict)
+	})
+
+	t.Run("a card removed since the charge is still booked", func(t *testing.T) {
+		links, gw, inv := mocks.NewMockGatewayLinkRepository(t), mocks.NewMockPaymentGateway(t), mocks.NewMockInvoiceBooker(t)
+		inv.EXPECT().Get(mock.Anything, int64(3), model.ParentInvoice, int64(9)).Return(open, nil)
+		inv.EXPECT().PaymentRecorded(mock.Anything, int64(3), int64(9), "confirm-pi_1").Return(false, nil)
+		gw.EXPECT().GetIntent(mock.Anything, "pi_1").Return(intent(nil), nil)
+		links.EXPECT().StripeID(mock.Anything, int64(3)).Return("cus_1", nil)
+		gw.EXPECT().ListCards(mock.Anything, "cus_1").Return(nil, nil)
+		inv.EXPECT().RecordPayment(mock.Anything, int64(3), int64(9), int64(5000), "confirm-pi_1", model.PaymentSource{Method: model.MethodCard, GatewayRef: "pi_1"}).
+			Return(open, nil)
+		_, err := service.NewPaymentMethodService(links, gw, inv).ConfirmPayment(context.Background(), 3, 9, "pi_1")
+		require.NoError(t, err)
+	})
+
+	t.Run("a retry that was already booked changes nothing", func(t *testing.T) {
+		links, gw, inv := mocks.NewMockGatewayLinkRepository(t), mocks.NewMockPaymentGateway(t), mocks.NewMockInvoiceBooker(t)
+		paid := model.BillingDocument{ID: 9, Status: model.StatusPaid, TotalCents: 5000, AmountPaidCents: 5000}
+		inv.EXPECT().Get(mock.Anything, int64(3), model.ParentInvoice, int64(9)).Return(paid, nil)
+		inv.EXPECT().PaymentRecorded(mock.Anything, int64(3), int64(9), "confirm-pi_1").Return(true, nil)
+		got, err := service.NewPaymentMethodService(links, gw, inv).ConfirmPayment(context.Background(), 3, 9, "pi_1")
+		require.NoError(t, err)
+		assert.Equal(t, paid, got)
+	})
+}
+
+func TestPaymentMethodService_ConfirmFromEvent(t *testing.T) {
+	t.Run("books for the customer the Stripe customer belongs to", func(t *testing.T) {
+		links, gw, inv := mocks.NewMockGatewayLinkRepository(t), mocks.NewMockPaymentGateway(t), mocks.NewMockInvoiceBooker(t)
+		links.EXPECT().CustomerIDByStripeID(mock.Anything, "cus_1").Return(int64(3), nil)
+		// ConfirmPayment's own steps, which have their tests: here only that it ran for customer 3
+		paid := model.BillingDocument{ID: 9, Status: model.StatusPaid}
+		inv.EXPECT().Get(mock.Anything, int64(3), model.ParentInvoice, int64(9)).Return(paid, nil)
+		inv.EXPECT().PaymentRecorded(mock.Anything, int64(3), int64(9), "confirm-pi_1").Return(true, nil)
+		require.NoError(t, service.NewPaymentMethodService(links, gw, inv).ConfirmFromEvent(context.Background(), "cus_1", 9, "pi_1"))
+	})
+
+	t.Run("a Stripe customer nobody is linked to is not found, and nothing else runs", func(t *testing.T) {
+		links, gw, inv := mocks.NewMockGatewayLinkRepository(t), mocks.NewMockPaymentGateway(t), mocks.NewMockInvoiceBooker(t)
+		links.EXPECT().CustomerIDByStripeID(mock.Anything, "cus_x").Return(int64(0), model.ErrNotFound)
+		err := service.NewPaymentMethodService(links, gw, inv).ConfirmFromEvent(context.Background(), "cus_x", 9, "pi_1")
+		assert.ErrorIs(t, err, model.ErrNotFound)
+	})
+}
+
+func TestPaymentMethodService_FailedFromEvent(t *testing.T) {
+	t.Run("keeps the attempt with the card's summary", func(t *testing.T) {
+		links, gw, inv := mocks.NewMockGatewayLinkRepository(t), mocks.NewMockPaymentGateway(t), mocks.NewMockInvoiceBooker(t)
+		links.EXPECT().CustomerIDByStripeID(mock.Anything, "cus_1").Return(int64(3), nil)
+		gw.EXPECT().ListCards(mock.Anything, "cus_1").Return([]model.Card{{ID: "pm_1", Brand: "visa", Last4: "4242"}}, nil)
+		inv.EXPECT().RecordFailedPayment(mock.Anything, int64(3), int64(9), int64(5000), visa4242).Return(nil)
+		require.NoError(t, service.NewPaymentMethodService(links, gw, inv).FailedFromEvent(context.Background(), "cus_1", 9, "pi_1", "pm_1", 5000))
+	})
+
+	t.Run("a card that is gone is kept without its summary", func(t *testing.T) {
+		links, gw, inv := mocks.NewMockGatewayLinkRepository(t), mocks.NewMockPaymentGateway(t), mocks.NewMockInvoiceBooker(t)
+		links.EXPECT().CustomerIDByStripeID(mock.Anything, "cus_1").Return(int64(3), nil)
+		gw.EXPECT().ListCards(mock.Anything, "cus_1").Return(nil, errors.New("stripe down"))
+		inv.EXPECT().RecordFailedPayment(mock.Anything, int64(3), int64(9), int64(5000),
+			model.PaymentSource{Method: model.MethodCard, GatewayRef: "pi_1"}).Return(nil)
+		require.NoError(t, service.NewPaymentMethodService(links, gw, inv).FailedFromEvent(context.Background(), "cus_1", 9, "pi_1", "pm_1", 5000))
+	})
+
+	t.Run("a Stripe customer nobody is linked to is not found", func(t *testing.T) {
+		links, gw, inv := mocks.NewMockGatewayLinkRepository(t), mocks.NewMockPaymentGateway(t), mocks.NewMockInvoiceBooker(t)
+		links.EXPECT().CustomerIDByStripeID(mock.Anything, "cus_x").Return(int64(0), model.ErrNotFound)
+		err := service.NewPaymentMethodService(links, gw, inv).FailedFromEvent(context.Background(), "cus_x", 9, "pi_1", "pm_1", 5000)
+		assert.ErrorIs(t, err, model.ErrNotFound)
+	})
+}
+
+func TestPaymentMethodService_RefundedFromEvent(t *testing.T) {
+	links, gw, inv := mocks.NewMockGatewayLinkRepository(t), mocks.NewMockPaymentGateway(t), mocks.NewMockInvoiceBooker(t)
+	inv.EXPECT().RefundPayment(mock.Anything, "pi_1", int64(5000)).Return(nil)
+	require.NoError(t, service.NewPaymentMethodService(links, gw, inv).RefundedFromEvent(context.Background(), "pi_1", 5000))
+}

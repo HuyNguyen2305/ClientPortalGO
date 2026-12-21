@@ -61,7 +61,7 @@ func run(log *slog.Logger) error {
 	// A nil gateway keeps the saved-card routes off; assign only when the key is set, so the interface is not a typed nil.
 	var gw service.PaymentGateway
 	if cfg.StripeAPIKey != "" {
-		gw = payment.NewStripe(cfg.StripeAPIKey, "https://api.stripe.com")
+		gw = payment.NewStripe(cfg.StripeAPIKey, "https://api.stripe.com").WithCurrency(cfg.StripeCurrency)
 	}
 
 	// A nil client leaves the RecurringJob_Go sync and /visits off.

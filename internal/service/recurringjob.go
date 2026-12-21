@@ -17,6 +17,8 @@ type RecurringJobSync interface {
 	SeriesEnded(ctx context.Context, seriesID int64, today time.Time) error
 	EstimateCancelled(ctx context.Context, estimateID int64) error
 	InvoicePaid(ctx context.Context, invoiceID int64) error
+	// InvoiceRefunded marks the visit's paid RecurringJob invoice refunded, once a portal invoice has all its money back.
+	InvoiceRefunded(ctx context.Context, invoiceID int64) error
 }
 
 // VisitLister reads a customer's jobs back from RecurringJob_Go.

@@ -15,6 +15,7 @@ import (
 // RespondError is the only place that maps an error to an HTTP status and error body.
 func RespondError(c *gin.Context, err error) {
 	status, code, msg := http.StatusInternalServerError, "internal", "internal server error"
+	var action *model.ActionRequired
 	switch {
 	case errors.Is(err, model.ErrValidation):
 		status, code, msg = http.StatusBadRequest, "invalid_request", err.Error()
@@ -25,6 +26,11 @@ func RespondError(c *gin.Context, err error) {
 	case errors.Is(err, model.ErrNotFound):
 		// Not the wrapped chain: it names internal operations and row IDs.
 		status, code, msg = http.StatusNotFound, "not_found", model.ErrNotFound.Error()
+	case errors.As(err, &action):
+		// Before ErrPaymentFailed, which an ActionRequired also matches.
+		c.AbortWithStatusJSON(http.StatusPaymentRequired, dto.ErrorResponse{Error: dto.ErrorBody{Code: "action_required",
+			Message: action.Error(), PaymentIntentID: action.IntentID, ClientSecret: action.ClientSecret}})
+		return
 	case errors.Is(err, model.ErrPaymentFailed):
 		status, code, msg = http.StatusPaymentRequired, "payment_failed", err.Error()
 	case errors.Is(err, model.ErrConflict):

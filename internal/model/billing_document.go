@@ -37,9 +37,9 @@ var transitions = map[ParentType]map[Status][]Status{
 	ParentInvoice: {
 		StatusDraft: {StatusOpen, StatusVoid},
 		StatusOpen:  {StatusVoid, StatusPartiallyPaid, StatusPaid},
-		// A second partial payment keeps the invoice partially paid.
-		StatusPartiallyPaid: {StatusPartiallyPaid, StatusPaid},
-		StatusPaid:          nil,
+		// A second partial payment keeps the invoice partially paid; a refunded payment reopens the balance.
+		StatusPartiallyPaid: {StatusPartiallyPaid, StatusPaid, StatusOpen},
+		StatusPaid:          {StatusOpen, StatusPartiallyPaid},
 		StatusVoid:          nil,
 	},
 	ParentEstimate: {
@@ -116,11 +116,27 @@ func StatusAfterPayment(totalCents, paidCents int64) Status {
 	return StatusPartiallyPaid
 }
 
-// Payment is money received against an invoice.
+// Payment statuses. Only paid ones are money received; a failed attempt never counted, and a refunded payment was
+// given back.
+const (
+	PaymentPaid     = "paid"
+	PaymentFailed   = "failed"
+	PaymentRefunded = "refunded"
+)
+
+// Payment is a payment against an invoice, as attempted or received.
 type Payment struct {
 	ID          int64
 	AmountCents int64
 	PaidAt      time.Time
+	Status      string
+}
+
+// PaymentLink is a paid or refunded payment found by the card processor's reference, with the invoice and customer it
+// belongs to.
+type PaymentLink struct {
+	PaymentID, DocumentID, CustomerID, AmountCents int64
+	Status                                         string
 }
 
 // DocumentInput is what a caller supplies to create or replace a document.
@@ -155,6 +171,8 @@ type PaymentSource struct {
 	Method    string
 	CardBrand string
 	CardLast4 string
+	// GatewayRef is the card processor's id for the charge, kept so a refund can find the payment. Empty for cash.
+	GatewayRef string
 }
 
 // Valid fails with ErrValidation unless the method is known and card details only come with a card.

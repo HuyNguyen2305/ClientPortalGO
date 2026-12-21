@@ -67,3 +67,10 @@ func TestRouterPanicAnswersStandardError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.JSONEq(t, `{"error":{"code":"internal","message":"internal server error"}}`, rec.Body.String())
 }
+
+func TestStripeWebhookRouteIsOffWithoutAVerifier(t *testing.T) {
+	r := handler.NewRouter(newRouterDeps(nil))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/webhooks/stripe", strings.NewReader("{}")))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}

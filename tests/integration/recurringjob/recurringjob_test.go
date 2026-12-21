@@ -4,6 +4,7 @@ package recurringjob_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -334,6 +335,105 @@ func TestInvoicePaidWarnsOnlyWhenNothingWasMarkedPaid(t *testing.T) {
 		rjInvoice(t, w, "draft")
 		logs := warnings(t)
 		require.NoError(t, client(w).InvoicePaid(t.Context(), invoice))
+		assert.Contains(t, logs.String(), warning)
+	})
+}
+
+// A refund at Stripe that takes all the money back marks the RecurringJob invoice refunded, which frees the visit.
+func TestRefundingTheCardPaymentMarksTheRecurringJobInvoiceRefunded(t *testing.T) {
+	w := newWorld(t)
+	b := w.book(t, "09:30")
+	jobID := w.visits(t)[0].JobID
+	_, err := w.app.RJ.Exec(t.Context(), `INSERT INTO customer_documents (type, status, customer_id, location_id, service_type_id, job_id, job_snapshot, occurrence_date, sent_at)
+		SELECT 'invoice', 'sent', customer_id, location_id, service_type_id, id, '{}', date, now() FROM jobs WHERE id = $1`, jobID)
+	require.NoError(t, err)
+
+	est := fmt.Sprintf("/api/v1/estimates/%d", b.Estimate.ID)
+	require.Equal(t, http.StatusOK, w.app.Do(t, http.MethodPost, est+"/accept", w.customer, nil).Code)
+	rec := w.app.Do(t, http.MethodPost, est+"/convert", w.customer, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	invoiceID := testapp.Decode[dto.DocumentResponse](t, rec).ID
+	inv := fmt.Sprintf("/api/v1/invoices/%d", invoiceID)
+	require.Equal(t, http.StatusOK, w.app.Do(t, http.MethodPost, inv+"/send", w.customer, nil).Code)
+
+	// pay by card, the saved-card way, so the payment carries the charge reference a refund event names
+	gid := fmt.Sprintf("cus_%d", w.customer)
+	w.app.Gateway.Cards[gid] = []model.Card{{ID: "pm_1", Brand: "visa", Last4: "4242"}}
+	require.Equal(t, http.StatusCreated, w.app.Do(t, http.MethodPost, "/api/v1/payment-methods/setup-intent", w.customer, nil).Code)
+	rec = w.app.DoWith(t, http.MethodPost, inv+"/pay", w.customer, map[string]any{"payment_method_id": "pm_1"}, map[string]string{"Idempotency-Key": "k-rj"})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, 1, w.count(t, `SELECT count(*) FROM customer_documents WHERE type = 'invoice' AND status = 'paid'`))
+
+	total := testapp.Decode[dto.DocumentResponse](t, rec).TotalCents
+	intent := fmt.Sprintf("pi_invoice-%d-%d-k-rj", invoiceID, total)
+	refund := func(cents int64) int {
+		body, err := json.Marshal(map[string]any{"id": "evt_1", "type": "charge.refunded", "data": map[string]any{"object": map[string]any{
+			"id": "ch_1", "payment_intent": intent, "amount_refunded": cents}}})
+		require.NoError(t, err)
+		return w.app.SignedWebhook(t, testapp.WebhookSecret, time.Now(), string(body)).Code
+	}
+
+	assert.Equal(t, http.StatusOK, refund(total/2))
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM customer_documents WHERE type = 'invoice' AND status = 'paid'`), "a partial refund changes nothing")
+
+	for range 2 {
+		assert.Equal(t, http.StatusOK, refund(total))
+	}
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM customer_documents WHERE type = 'invoice' AND status = 'refunded' AND refunded_at IS NOT NULL AND paid_at IS NOT NULL`))
+	assert.Zero(t, w.count(t, `SELECT count(*) FROM customer_documents WHERE type = 'invoice' AND status = 'paid'`))
+}
+
+// InvoiceRefunded only moves a paid RecurringJob invoice; a repeat is quiet, anything else is logged.
+func TestInvoiceRefundedWarnsOnlyWhenNothingWasMarkedRefunded(t *testing.T) {
+	convert := func(t *testing.T, w world) int64 {
+		b := w.book(t, "09:30")
+		est := fmt.Sprintf("/api/v1/estimates/%d", b.Estimate.ID)
+		require.Equal(t, http.StatusOK, w.app.Do(t, http.MethodPost, est+"/accept", w.customer, nil).Code)
+		rec := w.app.Do(t, http.MethodPost, est+"/convert", w.customer, nil)
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		return testapp.Decode[dto.DocumentResponse](t, rec).ID
+	}
+	rjInvoice := func(t *testing.T, w world, status string) {
+		_, err := w.app.RJ.Exec(t.Context(), `INSERT INTO customer_documents (type, status, customer_id, location_id, service_type_id, job_id, job_snapshot, occurrence_date, sent_at, paid_at)
+			SELECT 'invoice', $1, customer_id, location_id, service_type_id, id, '{}', date,
+			       CASE WHEN $1 = 'draft' THEN NULL ELSE now() END, CASE WHEN $1 IN ('paid', 'refunded') THEN now() END FROM jobs`, status)
+		require.NoError(t, err)
+		if status == "refunded" {
+			_, err = w.app.RJ.Exec(t.Context(), `UPDATE customer_documents SET refunded_at = now() WHERE status = 'refunded'`)
+			require.NoError(t, err)
+		}
+	}
+	client := func(w world) *recurringjob.Client {
+		return recurringjob.New(w.app.RJ, w.app.Pool, testapp.Hours.Loc, 5*time.Second)
+	}
+	const warning = "no paid invoice to mark refunded"
+
+	t.Run("a paid invoice is refunded, and a retry is quiet", func(t *testing.T) {
+		w := newWorld(t)
+		invoice := convert(t, w)
+		rjInvoice(t, w, "paid")
+		logs := warnings(t)
+		require.NoError(t, client(w).InvoiceRefunded(t.Context(), invoice))
+		require.NoError(t, client(w).InvoiceRefunded(t.Context(), invoice))
+		assert.NotContains(t, logs.String(), warning)
+		assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM customer_documents WHERE type = 'invoice' AND status = 'refunded'`))
+	})
+	t.Run("an invoice that was never paid is left alone and logged", func(t *testing.T) {
+		for _, status := range []string{"sent", "draft"} {
+			w := newWorld(t)
+			invoice := convert(t, w)
+			rjInvoice(t, w, status)
+			logs := warnings(t)
+			require.NoError(t, client(w).InvoiceRefunded(t.Context(), invoice))
+			assert.Contains(t, logs.String(), warning, status)
+			assert.Equal(t, 1, w.count(t, fmt.Sprintf(`SELECT count(*) FROM customer_documents WHERE type = 'invoice' AND status = '%s'`, status)))
+		}
+	})
+	t.Run("a visit with no RecurringJob invoice at all is logged", func(t *testing.T) {
+		w := newWorld(t)
+		invoice := convert(t, w)
+		logs := warnings(t)
+		require.NoError(t, client(w).InvoiceRefunded(t.Context(), invoice))
 		assert.Contains(t, logs.String(), warning)
 	})
 }

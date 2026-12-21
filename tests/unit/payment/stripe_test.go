@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -60,6 +62,59 @@ func TestStripe_ListCards(t *testing.T) {
 	assert.Equal(t, "100", req.URL.Query().Get("limit"))
 }
 
+func TestStripe_ListCardsPagesThroughAllOfThem(t *testing.T) {
+	var after []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		after = append(after, r.URL.Query().Get("starting_after"))
+		switch r.URL.Query().Get("starting_after") {
+		case "":
+			_, _ = w.Write([]byte(`{"data":[{"id":"pm_1","card":{"brand":"visa","last4":"1111"}},{"id":"pm_2","card":{"brand":"visa","last4":"2222"}}],"has_more":true}`))
+		case "pm_2":
+			_, _ = w.Write([]byte(`{"data":[{"id":"pm_3","card":{"brand":"amex","last4":"3333"}}],"has_more":false}`))
+		default:
+			t.Errorf("unexpected cursor %q", r.URL.Query().Get("starting_after"))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cards, err := payment.NewStripe("sk_test", srv.URL).ListCards(context.Background(), "cus_1")
+	require.NoError(t, err)
+	var ids []string
+	for _, c := range cards {
+		ids = append(ids, c.ID)
+	}
+	assert.Equal(t, []string{"pm_1", "pm_2", "pm_3"}, ids)
+	assert.Equal(t, []string{"", "pm_2"}, after, "the second page starts after the last card of the first")
+}
+
+func TestStripe_ListCardsStopsAtThePageCap(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"data":[{"id":"pm_` + strconv.Itoa(calls) + `","card":{}}],"has_more":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	cards, err := payment.NewStripe("sk_test", srv.URL).ListCards(context.Background(), "cus_1")
+	require.NoError(t, err)
+	assert.Equal(t, 10, calls, "a stream that never ends is cut off")
+	assert.Len(t, cards, 10)
+}
+
+func TestStripe_ListCardsFailsWhenALaterPageFails(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if calls == 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"pm_1","card":{}}],"has_more":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	cards, err := payment.NewStripe("sk_test", srv.URL).ListCards(context.Background(), "cus_1")
+	assert.Error(t, err, "half a list must not look like the whole list")
+	assert.Nil(t, cards)
+}
+
 func TestStripe_ListCardsNoneIsEmptyNotNil(t *testing.T) {
 	gw, _ := stripeStub(t, 200, `{"data":[]}`)
 	cards, err := gw.ListCards(context.Background(), "cus_1")
@@ -83,20 +138,29 @@ func TestStripe_Charge(t *testing.T) {
 		wantErr error
 	}{
 		{"succeeded", 200, `{"id":"pi_1","status":"succeeded"}`, "pi_1", nil},
-		{"needs bank confirmation", 200, `{"id":"pi_1","status":"requires_action"}`, "", model.ErrPaymentFailed},
+		{"needs bank confirmation", 200, `{"id":"pi_1","status":"requires_action","client_secret":"pi_1_secret"}`, "", model.ErrPaymentFailed},
+		{"off-session charge that needs the cardholder", 402,
+			`{"error":{"type":"card_error","code":"authentication_required","message":"authenticate","payment_intent":{"id":"pi_1","client_secret":"pi_1_secret"}}}`,
+			"", model.ErrPaymentFailed},
 		{"declined", 402, `{"error":{"type":"card_error","message":"Your card was declined."}}`, "", model.ErrPaymentFailed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gw, req := stripeStub(t, tt.status, tt.body)
-			ref, err := gw.Charge(context.Background(), "cus_1", "pm_1", 5000, "invoice-9-k")
+			ref, err := gw.Charge(context.Background(), "cus_1", "pm_1", 5000, 9, "invoice-9-k")
 			assert.Equal(t, tt.wantRef, ref)
 			if tt.wantErr != nil {
 				assert.ErrorIs(t, err, tt.wantErr)
+				if tt.status == 402 && strings.Contains(tt.body, "authentication_required") || strings.Contains(tt.body, "requires_action") {
+					var action *model.ActionRequired
+					require.ErrorAs(t, err, &action)
+					assert.Equal(t, model.ActionRequired{IntentID: "pi_1", ClientSecret: "pi_1_secret"}, *action)
+				}
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, "/v1/payment_intents", req.URL.Path)
+			assert.Equal(t, "9", req.PostForm.Get("metadata[invoice_id]"))
 			assert.Equal(t, "invoice-9-k", req.Header.Get("Idempotency-Key"))
 			assert.Equal(t, "5000", req.PostForm.Get("amount"))
 			assert.Equal(t, "usd", req.PostForm.Get("currency"))
@@ -104,6 +168,17 @@ func TestStripe_Charge(t *testing.T) {
 			assert.Equal(t, "pm_1", req.PostForm.Get("payment_method"))
 			assert.Equal(t, "true", req.PostForm.Get("confirm"))
 			assert.Equal(t, "true", req.PostForm.Get("off_session"))
+		})
+	}
+}
+
+func TestStripe_ChargeUsesTheConfiguredCurrency(t *testing.T) {
+	for _, tt := range []struct{ name, set, want string }{{"default", "", "usd"}, {"configured", "eur", "eur"}} {
+		t.Run(tt.name, func(t *testing.T) {
+			gw, req := stripeStub(t, 200, `{"id":"pi_1","status":"succeeded"}`)
+			_, err := gw.WithCurrency(tt.set).Charge(context.Background(), "cus_1", "pm_1", 5000, 9, "invoice-9-k")
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, req.PostForm.Get("currency"))
 		})
 	}
 }
@@ -120,9 +195,27 @@ func TestStripe_ChargeRefusesAChargeThatWasRefunded(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"pi_1","status":"succeeded"}`))
 	}))
 	t.Cleanup(srv.Close)
-	ref, err := payment.NewStripe("sk_test", srv.URL).Charge(context.Background(), "cus_1", "pm_1", 5000, "invoice-9-5000-k")
+	ref, err := payment.NewStripe("sk_test", srv.URL).Charge(context.Background(), "cus_1", "pm_1", 5000, 9, "invoice-9-5000-k")
 	assert.Empty(t, ref)
 	assert.ErrorIs(t, err, model.ErrPaymentFailed)
+}
+
+func TestStripe_GetIntent(t *testing.T) {
+	gw, req := stripeStub(t, 200, `{"id":"pi_1","status":"succeeded","amount":5000,"customer":"cus_1","payment_method":"pm_1",
+		"metadata":{"invoice_id":"9"},"latest_charge":{"amount_refunded":0}}`)
+	got, err := gw.GetIntent(context.Background(), "pi_1")
+	require.NoError(t, err)
+	assert.Equal(t, "/v1/payment_intents/pi_1", req.URL.Path)
+	assert.Equal(t, "latest_charge", req.URL.Query().Get("expand[]"))
+	assert.Equal(t, model.PaymentIntent{ID: "pi_1", Status: "succeeded", AmountCents: 5000, GatewayCustomer: "cus_1", CardID: "pm_1", InvoiceID: 9}, got)
+
+	t.Run("a refund and a missing invoice id are reported", func(t *testing.T) {
+		gw, _ := stripeStub(t, 200, `{"id":"pi_2","status":"succeeded","amount":100,"latest_charge":{"amount_refunded":100}}`)
+		got, err := gw.GetIntent(context.Background(), "pi_2")
+		require.NoError(t, err)
+		assert.EqualValues(t, 100, got.RefundedCents)
+		assert.Zero(t, got.InvoiceID)
+	})
 }
 
 func TestStripe_Refund(t *testing.T) {

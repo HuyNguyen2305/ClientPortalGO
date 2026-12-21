@@ -14,7 +14,7 @@ import (
 const adminKey = "0123456789abcdef0123456789abcdef" // the minimum length
 
 func TestLoad(t *testing.T) {
-	keys := []string{"DATABASE_URL", "ADMIN_API_KEY", "PORT", "DB_MAX_CONNS", "QUERY_TIMEOUT", "BOOKING_MAX_LIVE", "SESSION_TTL", "MAIL_API_KEY", "MAIL_FROM", "RESET_URL_BASE", "APP_ENV", "TRUSTED_PROXIES", "STRIPE_API_KEY", "RECURRINGJOB_DATABASE_URL", "RECURRINGJOB_SCHEMA"}
+	keys := []string{"DATABASE_URL", "ADMIN_API_KEY", "PORT", "DB_MAX_CONNS", "QUERY_TIMEOUT", "BOOKING_MAX_LIVE", "SESSION_TTL", "MAIL_API_KEY", "MAIL_FROM", "RESET_URL_BASE", "APP_ENV", "TRUSTED_PROXIES", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_CURRENCY", "RECURRINGJOB_DATABASE_URL", "RECURRINGJOB_SCHEMA"}
 	tests := []struct {
 		name    string
 		env     map[string]string
@@ -29,6 +29,16 @@ func TestLoad(t *testing.T) {
 			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, MailAPIKey: "re_1", MailFrom: "a@b.c", ResetURLBase: "https://p.test/reset", MaxLiveBookings: 3}, false},
 		{"stripe key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "sk_test_1"},
 			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, StripeAPIKey: "sk_test_1", ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3}, false},
+		{"stripe webhook secret", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "sk_test_1", "STRIPE_WEBHOOK_SECRET": " whsec_1 "},
+			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, StripeAPIKey: "sk_test_1", StripeWebhookSecret: "whsec_1", ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3}, false},
+		{"webhook secret that is not a signing secret", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "sk_test_1", "STRIPE_WEBHOOK_SECRET": "sk_test_1"}, config.Config{}, true},
+		{"webhook secret without the api key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_WEBHOOK_SECRET": "whsec_1"}, config.Config{}, true},
+		{"stripe currency", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "sk_test_1", "STRIPE_CURRENCY": " EUR "},
+			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, StripeAPIKey: "sk_test_1", StripeCurrency: "eur", ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3}, false},
+		{"currency that is not a code", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "sk_test_1", "STRIPE_CURRENCY": "dollars"}, config.Config{}, true},
+		{"zero-decimal currency", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "sk_test_1", "STRIPE_CURRENCY": "jpy"}, config.Config{}, true},
+		{"three-decimal currency", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "sk_test_1", "STRIPE_CURRENCY": "kwd"}, config.Config{}, true},
+		{"currency without the api key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_CURRENCY": "eur"}, config.Config{}, true},
 		{"publishable stripe key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "pk_live_x"}, config.Config{}, true},
 		{"blank stripe key leaves the routes off", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "STRIPE_API_KEY": "  "},
 			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3}, false},

@@ -59,6 +59,27 @@ func (h paymentMethodHandler) payInvoice(c *gin.Context) {
 	c.JSON(http.StatusOK, dto.FromDocument(doc, true))
 }
 
+// confirmPayment serves POST /invoices/:id/pay/confirm: it books the payment the cardholder just confirmed with their
+// bank. It needs no Idempotency-Key: the intent id is the key, so confirming twice books once.
+func (h paymentMethodHandler) confirmPayment(c *gin.Context) {
+	id, err := PathID(c)
+	if err != nil {
+		RespondError(c, err)
+		return
+	}
+	var req dto.ConfirmPayRequest
+	if err := bindJSON(c, &req); err != nil {
+		RespondError(c, err)
+		return
+	}
+	doc, err := h.svc.ConfirmPayment(c.Request.Context(), middleware.CustomerID(c), id, req.PaymentIntentID)
+	if err != nil {
+		RespondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, dto.FromDocument(doc, true))
+}
+
 func (h paymentMethodHandler) delete(c *gin.Context) {
 	if err := h.svc.Delete(c.Request.Context(), middleware.CustomerID(c), c.Param("id")); err != nil {
 		RespondError(c, err)

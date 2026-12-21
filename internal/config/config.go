@@ -28,6 +28,12 @@ type Config struct {
 	MailFrom   string
 	// StripeAPIKey switches the saved-card and card-payment routes on; empty leaves them off.
 	StripeAPIKey string
+	// StripeWebhookSecret (whsec_...) switches POST /webhooks/stripe on, which books card payments the bank confirmed
+	// after the customer left. It needs StripeAPIKey; empty leaves the route off.
+	StripeWebhookSecret string
+	// StripeCurrency is the lower-case ISO code card payments are charged in, from STRIPE_CURRENCY; empty means US
+	// dollars. It must be a two-decimal currency, because amounts are whole cents, and it needs StripeAPIKey.
+	StripeCurrency string
 	// RecurringJobURL and RecurringJobSchema switch the RecurringJob_Go sync on: the database that holds
 	// its tenant schema, and the one schema to write to. Empty leaves the sync off.
 	RecurringJobURL    string
@@ -46,25 +52,37 @@ type Config struct {
 // schemaName is the pattern RecurringJob_Go accepts for a tenant schema.
 var schemaName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
+var currencyCode = regexp.MustCompile(`^[a-z]{3}$`)
+
+// notTwoDecimal are the currencies Stripe does not count in hundredths: the zero-decimal ones (a charge of 500 is 500
+// units, not 5.00) and the three-decimal ones. The portal's amounts are whole cents, so they would charge the wrong sum.
+var notTwoDecimal = map[string]struct{}{
+	"bif": {}, "clp": {}, "djf": {}, "gnf": {}, "jpy": {}, "kmf": {}, "krw": {}, "mga": {}, "pyg": {}, "rwf": {},
+	"ugx": {}, "vnd": {}, "vuv": {}, "xaf": {}, "xof": {}, "xpf": {},
+	"bhd": {}, "iqd": {}, "jod": {}, "kwd": {}, "lyd": {}, "omr": {}, "tnd": {},
+}
+
 // minAdminKeyLen rejects placeholder keys such as "change-me".
 const minAdminKeyLen = 32
 
 // Load reads the environment. An empty variable means "use the default".
 func Load() (Config, error) {
 	cfg := Config{
-		DatabaseURL:        os.Getenv("DATABASE_URL"),
-		AdminAPIKey:        os.Getenv("ADMIN_API_KEY"),
-		Port:               "8080",
-		DBMaxConns:         10,
-		QueryTimeout:       5 * time.Second,
-		SessionTTL:         30 * 24 * time.Hour,
-		MailAPIKey:         os.Getenv("MAIL_API_KEY"),
-		MailFrom:           os.Getenv("MAIL_FROM"),
-		StripeAPIKey:       strings.TrimSpace(os.Getenv("STRIPE_API_KEY")),
-		RecurringJobURL:    os.Getenv("RECURRINGJOB_DATABASE_URL"),
-		RecurringJobSchema: os.Getenv("RECURRINGJOB_SCHEMA"),
-		ResetURLBase:       envOr("RESET_URL_BASE", "http://localhost:3000/reset-password"),
-		AppEnv:             os.Getenv("APP_ENV"),
+		DatabaseURL:         os.Getenv("DATABASE_URL"),
+		AdminAPIKey:         os.Getenv("ADMIN_API_KEY"),
+		Port:                "8080",
+		DBMaxConns:          10,
+		QueryTimeout:        5 * time.Second,
+		SessionTTL:          30 * 24 * time.Hour,
+		MailAPIKey:          os.Getenv("MAIL_API_KEY"),
+		MailFrom:            os.Getenv("MAIL_FROM"),
+		StripeAPIKey:        strings.TrimSpace(os.Getenv("STRIPE_API_KEY")),
+		StripeWebhookSecret: strings.TrimSpace(os.Getenv("STRIPE_WEBHOOK_SECRET")),
+		StripeCurrency:      strings.ToLower(strings.TrimSpace(os.Getenv("STRIPE_CURRENCY"))),
+		RecurringJobURL:     os.Getenv("RECURRINGJOB_DATABASE_URL"),
+		RecurringJobSchema:  os.Getenv("RECURRINGJOB_SCHEMA"),
+		ResetURLBase:        envOr("RESET_URL_BASE", "http://localhost:3000/reset-password"),
+		AppEnv:              os.Getenv("APP_ENV"),
 	}
 	if v := os.Getenv("TRUSTED_PROXIES"); v != "" {
 		cfg.TrustedProxies = strings.Split(v, ",")
@@ -104,6 +122,25 @@ func Load() (Config, error) {
 	// A publishable key (pk_) or a typo would switch the routes on and fail only at the first card call.
 	if k := cfg.StripeAPIKey; k != "" && !strings.HasPrefix(k, "sk_") && !strings.HasPrefix(k, "rk_") {
 		return Config{}, errors.New("STRIPE_API_KEY must be a secret key starting with sk_ or rk_")
+	}
+	if cur := cfg.StripeCurrency; cur != "" {
+		if !currencyCode.MatchString(cur) {
+			return Config{}, errors.New("STRIPE_CURRENCY must be a three-letter currency code such as usd")
+		}
+		if _, odd := notTwoDecimal[cur]; odd {
+			return Config{}, fmt.Errorf("STRIPE_CURRENCY %s does not have two decimals; amounts are whole cents, so only two-decimal currencies work", cur)
+		}
+		if cfg.StripeAPIKey == "" {
+			return Config{}, errors.New("STRIPE_API_KEY is required when STRIPE_CURRENCY is set")
+		}
+	}
+	if s := cfg.StripeWebhookSecret; s != "" {
+		if !strings.HasPrefix(s, "whsec_") {
+			return Config{}, errors.New("STRIPE_WEBHOOK_SECRET must be a signing secret starting with whsec_")
+		}
+		if cfg.StripeAPIKey == "" {
+			return Config{}, errors.New("STRIPE_API_KEY is required when STRIPE_WEBHOOK_SECRET is set")
+		}
 	}
 	if cfg.RecurringJobURL == "" && cfg.RecurringJobSchema != "" { // a mistyped URL variable would leave the sync off silently
 		return Config{}, errors.New("RECURRINGJOB_DATABASE_URL is required when RECURRINGJOB_SCHEMA is set")
