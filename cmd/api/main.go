@@ -86,8 +86,11 @@ func run(log *slog.Logger) error {
 	}
 
 	// Places each recurring job as its date comes due; safe beside other instances (rows are locked).
+	jobs := app.NewBookings(pool, cfg, mailer)
+	if rj != nil {
+		jobs.WithRecurringJob(rj)
+	}
 	go func() {
-		jobs := app.NewBookings(pool, cfg, mailer)
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
 		for {
@@ -101,6 +104,24 @@ func run(log *slog.Logger) error {
 			}
 		}
 	}()
+
+	// Retries what did not reach RecurringJob_Go. Its own goroutine, so a slow RecurringJob cannot hold up the jobs above.
+	if rj != nil {
+		go func() {
+			tick := time.NewTicker(time.Minute)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					if err := jobs.RetrySyncs(ctx); err != nil && ctx.Err() == nil {
+						log.Error("recurringjob retries", "err", err)
+					}
+				}
+			}
+		}()
+	}
 
 	errCh := make(chan error, 1)
 	go func() {

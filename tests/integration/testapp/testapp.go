@@ -42,7 +42,7 @@ type App struct {
 	Pool    *pgxpool.Pool
 	Gateway *FakeGateway
 	Mailer  *FakeMailer
-	Jobs    *service.BookingService // its GenerateDue is what the ticker in main calls
+	Jobs    *service.BookingService // its GenerateDue and RetrySyncs are what the tickers in main call
 	// RJ is the RecurringJob_Go tenant schema (named RJSchema) inside the same throwaway database; nil unless
 	// the app came from NewWithRecurringJob.
 	RJ *pgxpool.Pool
@@ -131,6 +131,7 @@ func build(t *testing.T, rjMigrations string) *App {
 		}
 		t.Cleanup(a.RJ.Close)
 		rj = recurringjob.New(a.RJ, pool, Hours.Loc, cfg.QueryTimeout)
+		a.Jobs.WithRecurringJob(rj)
 	}
 	a.Handler = app.New(pool, cfg, log, gw, mailer, rj)
 	return a

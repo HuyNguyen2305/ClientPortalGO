@@ -168,12 +168,14 @@ func (r *BillingDocuments) EndSeries(ctx context.Context, customerID, id int64) 
 	return nil
 }
 
-// ListDueSeries returns the ids of running series with dates after their cursor up to `through`.
+// ListDueSeries returns the ids of running series with dates after their cursor up to `through`, and of those whose
+// service was deleted, which are due to end.
 func (r *BillingDocuments) ListDueSeries(ctx context.Context, through time.Time) ([]int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	rows, err := r.db.Query(ctx,
-		`SELECT id FROM booking_series WHERE ended_at IS NULL AND generated_through < $1 ORDER BY id`, through)
+		`SELECT id FROM booking_series WHERE ended_at IS NULL
+		   AND (generated_through < $1 OR service_id IN (SELECT id FROM services WHERE status = 'deleted')) ORDER BY id`, through)
 	if err != nil {
 		return nil, fmt.Errorf("list due series: %w", err)
 	}

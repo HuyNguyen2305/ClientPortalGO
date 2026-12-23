@@ -55,7 +55,8 @@ type BillingDocumentRepository interface {
 	HasLiveSeries(ctx context.Context, customerID, serviceID int64) (bool, error)
 	// EndSeries ends the customer's running series; a missing, foreign or ended one is ErrNotFound.
 	EndSeries(ctx context.Context, customerID, id int64) error
-	// ListDueSeries returns the ids of running series with dates after their cursor up to through.
+	// ListDueSeries returns the ids of running series with dates after their cursor up to through, or whose service
+	// was deleted.
 	ListDueSeries(ctx context.Context, through time.Time) ([]int64, error)
 	// LockSeries returns a running series and locks it until the transaction ends; one another
 	// instance holds, or one that has ended, is ErrNotFound.
@@ -87,6 +88,17 @@ type BillingDocumentRepository interface {
 	HasConvertedInvoice(ctx context.Context, estimateID int64) (bool, error)
 	// ListUpcoming returns the customer's live bookings that end after now, soonest first.
 	ListUpcoming(ctx context.Context, customerID int64, now time.Time) ([]model.Booking, error)
+
+	// The RecurringJob outbox lives here because a step is saved in the same transaction as the change it mirrors.
+
+	// SaveSync records a step to mirror and returns its stream, "" when RecurringJob has no visit for it.
+	SaveSync(ctx context.Context, step model.SyncStep, localID int64) (string, error)
+	// SaveSkippedVisit records that the series' visit on day was not booked, for RecurringJob to cancel.
+	SaveSkippedVisit(ctx context.Context, seriesID int64, day time.Time) error
+	// ClaimSync takes the next due step of the stream ("" for any) and books its next try; none is ErrNotFound.
+	ClaimSync(ctx context.Context, stream string) (model.Sync, error)
+	// DeleteSync removes a step that is done.
+	DeleteSync(ctx context.Context, id int64) error
 }
 
 // BillingDocumentService manages invoices and estimates.
@@ -228,7 +240,7 @@ func (s *BillingDocumentService) Update(ctx context.Context, customerID int64, p
 
 // Transition moves a document to status `to` when the transition table allows it.
 func (s *BillingDocumentService) Transition(ctx context.Context, customerID int64, pt model.ParentType, id int64, to model.Status) (model.BillingDocument, error) {
-	var cancelledEstimate int64 // the estimate whose booking this transition cancelled
+	var stream string // set when this transition cancelled a booking
 	err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
 		doc, err := tx.GetForUpdate(ctx, customerID, pt, id)
 		if err != nil {
@@ -247,10 +259,11 @@ func (s *BillingDocumentService) Transition(ctx context.Context, customerID int6
 		// Declining the estimate a booking created cancels the visit and frees its slot.
 		if pt == model.ParentEstimate && to == model.StatusDeclined {
 			cancelled, err := tx.CancelBookingForEstimate(ctx, id)
-			if cancelled {
-				cancelledEstimate = id
+			if err != nil {
+				return err
 			}
-			if err != nil || cancelled {
+			if cancelled {
+				stream, err = saveSync(ctx, s.sync, tx, model.SyncEstimateCancelled, id)
 				return err
 			}
 			// Nothing was cancelled: either there is no booking, or staff already started the visit, which a
@@ -267,9 +280,10 @@ func (s *BillingDocumentService) Transition(ctx context.Context, customerID int6
 		// Voiding the invoice of a booked visit cancels the visit too and frees its slot.
 		if pt == model.ParentInvoice && to == model.StatusVoid && doc.ConvertedFromID != nil {
 			cancelled, err := tx.CancelBookingForEstimate(ctx, *doc.ConvertedFromID)
-			if cancelled {
-				cancelledEstimate = *doc.ConvertedFromID
+			if err != nil || !cancelled {
+				return err
 			}
+			stream, err = saveSync(ctx, s.sync, tx, model.SyncEstimateCancelled, *doc.ConvertedFromID)
 			return err
 		}
 		return nil
@@ -277,11 +291,7 @@ func (s *BillingDocumentService) Transition(ctx context.Context, customerID int6
 	if err != nil {
 		return model.BillingDocument{}, fmt.Errorf("%s %s: %w", to, pt, err)
 	}
-	if cancelledEstimate != 0 {
-		mirror(ctx, s.sync, "cancel", func(ctx context.Context, r RecurringJobSync) error {
-			return r.EstimateCancelled(ctx, cancelledEstimate)
-		})
-	}
+	mirror(ctx, s.sync, s.docs, stream)
 	return s.Get(ctx, customerID, pt, id)
 }
 
@@ -293,6 +303,7 @@ func (s *BillingDocumentService) RecordPayment(ctx context.Context, customerID, 
 	if err := src.Valid(); err != nil {
 		return model.BillingDocument{}, err
 	}
+	var stream string
 	err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
 		doc, err := tx.GetForUpdate(ctx, customerID, model.ParentInvoice, invoiceID)
 		if err != nil {
@@ -311,16 +322,19 @@ func (s *BillingDocumentService) RecordPayment(ctx context.Context, customerID, 
 		if !model.CanTransition(model.ParentInvoice, doc.Status, next) {
 			return fmt.Errorf("%w: a %s invoice cannot take payments", model.ErrConflict, doc.Status)
 		}
-		return tx.AddPayment(ctx, invoiceID, amountCents, next, idempotencyKey, src)
+		if err := tx.AddPayment(ctx, invoiceID, amountCents, next, idempotencyKey, src); err != nil {
+			return err
+		}
+		if next == model.StatusPaid {
+			stream, err = saveSync(ctx, s.sync, tx, model.SyncInvoicePaid, invoiceID)
+		}
+		return err
 	})
 	if err != nil {
 		return model.BillingDocument{}, fmt.Errorf("record payment: %w", err)
 	}
-	doc, err := s.Get(ctx, customerID, model.ParentInvoice, invoiceID)
-	if err == nil && doc.Status == model.StatusPaid { // a retry on a paid invoice re-sends; the sync ignores it
-		mirror(ctx, s.sync, "invoice paid", func(ctx context.Context, r RecurringJobSync) error { return r.InvoicePaid(ctx, invoiceID) })
-	}
-	return doc, err
+	mirror(ctx, s.sync, s.docs, stream)
+	return s.Get(ctx, customerID, model.ParentInvoice, invoiceID)
 }
 
 // RecordFailedPayment keeps a card attempt that failed, for reports. The invoice does not change.
@@ -349,7 +363,7 @@ func (s *BillingDocumentService) RefundPayment(ctx context.Context, ref string, 
 	if refundedCents < link.AmountCents {
 		return fmt.Errorf("%w: %d of %d refunded; a partial refund is left to staff", model.ErrConflict, refundedCents, link.AmountCents)
 	}
-	reopened := false // the invoice has no money left, which is when the RecurringJob invoice is refunded too
+	var stream string
 	err = s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
 		doc, err := tx.GetForUpdate(ctx, link.CustomerID, model.ParentInvoice, link.DocumentID)
 		if err != nil {
@@ -366,18 +380,19 @@ func (s *BillingDocumentService) RefundPayment(ctx context.Context, ref string, 
 		if !model.CanTransition(model.ParentInvoice, doc.Status, next) {
 			return fmt.Errorf("%w: a %s invoice cannot take a refund", model.ErrConflict, doc.Status)
 		}
-		reopened = next == model.StatusOpen
-		return tx.MarkPaymentRefunded(ctx, link.PaymentID, link.DocumentID, link.AmountCents, next)
+		if err := tx.MarkPaymentRefunded(ctx, link.PaymentID, link.DocumentID, link.AmountCents, next); err != nil {
+			return err
+		}
+		// RecurringJob never mirrored part payments, so an invoice still partly paid stays paid there.
+		if next == model.StatusOpen {
+			stream, err = saveSync(ctx, s.sync, tx, model.SyncInvoiceRefunded, link.DocumentID)
+		}
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("refund payment: %w", err)
 	}
-	// RecurringJob never mirrored part payments, so an invoice still partly paid stays paid there.
-	if reopened {
-		mirror(ctx, s.sync, "invoice refunded", func(ctx context.Context, r RecurringJobSync) error {
-			return r.InvoiceRefunded(ctx, link.DocumentID)
-		})
-	}
+	mirror(ctx, s.sync, s.docs, stream)
 	return nil
 }
 

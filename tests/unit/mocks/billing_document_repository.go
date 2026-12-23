@@ -555,6 +555,72 @@ func (_c *MockBillingDocumentRepository_CancelBookingForEstimate_Call) RunAndRet
 	return _c
 }
 
+// ClaimSync provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) ClaimSync(ctx context.Context, stream string) (model.Sync, error) {
+	ret := _mock.Called(ctx, stream)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ClaimSync")
+	}
+
+	var r0 model.Sync
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) (model.Sync, error)); ok {
+		return returnFunc(ctx, stream)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) model.Sync); ok {
+		r0 = returnFunc(ctx, stream)
+	} else {
+		r0 = ret.Get(0).(model.Sync)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = returnFunc(ctx, stream)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockBillingDocumentRepository_ClaimSync_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ClaimSync'
+type MockBillingDocumentRepository_ClaimSync_Call struct {
+	*mock.Call
+}
+
+// ClaimSync is a helper method to define mock.On call
+//   - ctx context.Context
+//   - stream string
+func (_e *MockBillingDocumentRepository_Expecter) ClaimSync(ctx any, stream any) *MockBillingDocumentRepository_ClaimSync_Call {
+	return &MockBillingDocumentRepository_ClaimSync_Call{Call: _e.mock.On("ClaimSync", ctx, stream)}
+}
+
+func (_c *MockBillingDocumentRepository_ClaimSync_Call) Run(run func(ctx context.Context, stream string)) *MockBillingDocumentRepository_ClaimSync_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_ClaimSync_Call) Return(sync model.Sync, err error) *MockBillingDocumentRepository_ClaimSync_Call {
+	_c.Call.Return(sync, err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_ClaimSync_Call) RunAndReturn(run func(ctx context.Context, stream string) (model.Sync, error)) *MockBillingDocumentRepository_ClaimSync_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CountLiveSeries provides a mock function for the type MockBillingDocumentRepository
 func (_mock *MockBillingDocumentRepository) CountLiveSeries(ctx context.Context, customerID int64) (int, error) {
 	ret := _mock.Called(ctx, customerID)
@@ -968,6 +1034,63 @@ func (_c *MockBillingDocumentRepository_Delete_Call) Return(err error) *MockBill
 }
 
 func (_c *MockBillingDocumentRepository_Delete_Call) RunAndReturn(run func(ctx context.Context, id int64) error) *MockBillingDocumentRepository_Delete_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// DeleteSync provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) DeleteSync(ctx context.Context, id int64) error {
+	ret := _mock.Called(ctx, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteSync")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) error); ok {
+		r0 = returnFunc(ctx, id)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockBillingDocumentRepository_DeleteSync_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeleteSync'
+type MockBillingDocumentRepository_DeleteSync_Call struct {
+	*mock.Call
+}
+
+// DeleteSync is a helper method to define mock.On call
+//   - ctx context.Context
+//   - id int64
+func (_e *MockBillingDocumentRepository_Expecter) DeleteSync(ctx any, id any) *MockBillingDocumentRepository_DeleteSync_Call {
+	return &MockBillingDocumentRepository_DeleteSync_Call{Call: _e.mock.On("DeleteSync", ctx, id)}
+}
+
+func (_c *MockBillingDocumentRepository_DeleteSync_Call) Run(run func(ctx context.Context, id int64)) *MockBillingDocumentRepository_DeleteSync_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_DeleteSync_Call) Return(err error) *MockBillingDocumentRepository_DeleteSync_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_DeleteSync_Call) RunAndReturn(run func(ctx context.Context, id int64) error) *MockBillingDocumentRepository_DeleteSync_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -2147,6 +2270,141 @@ func (_c *MockBillingDocumentRepository_PaymentByRef_Call) Return(paymentLink mo
 }
 
 func (_c *MockBillingDocumentRepository_PaymentByRef_Call) RunAndReturn(run func(ctx context.Context, ref string) (model.PaymentLink, error)) *MockBillingDocumentRepository_PaymentByRef_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// SaveSkippedVisit provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) SaveSkippedVisit(ctx context.Context, seriesID int64, day time.Time) error {
+	ret := _mock.Called(ctx, seriesID, day)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SaveSkippedVisit")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, time.Time) error); ok {
+		r0 = returnFunc(ctx, seriesID, day)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockBillingDocumentRepository_SaveSkippedVisit_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SaveSkippedVisit'
+type MockBillingDocumentRepository_SaveSkippedVisit_Call struct {
+	*mock.Call
+}
+
+// SaveSkippedVisit is a helper method to define mock.On call
+//   - ctx context.Context
+//   - seriesID int64
+//   - day time.Time
+func (_e *MockBillingDocumentRepository_Expecter) SaveSkippedVisit(ctx any, seriesID any, day any) *MockBillingDocumentRepository_SaveSkippedVisit_Call {
+	return &MockBillingDocumentRepository_SaveSkippedVisit_Call{Call: _e.mock.On("SaveSkippedVisit", ctx, seriesID, day)}
+}
+
+func (_c *MockBillingDocumentRepository_SaveSkippedVisit_Call) Run(run func(ctx context.Context, seriesID int64, day time.Time)) *MockBillingDocumentRepository_SaveSkippedVisit_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 time.Time
+		if args[2] != nil {
+			arg2 = args[2].(time.Time)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_SaveSkippedVisit_Call) Return(err error) *MockBillingDocumentRepository_SaveSkippedVisit_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_SaveSkippedVisit_Call) RunAndReturn(run func(ctx context.Context, seriesID int64, day time.Time) error) *MockBillingDocumentRepository_SaveSkippedVisit_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// SaveSync provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) SaveSync(ctx context.Context, step model.SyncStep, localID int64) (string, error) {
+	ret := _mock.Called(ctx, step, localID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SaveSync")
+	}
+
+	var r0 string
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, model.SyncStep, int64) (string, error)); ok {
+		return returnFunc(ctx, step, localID)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, model.SyncStep, int64) string); ok {
+		r0 = returnFunc(ctx, step, localID)
+	} else {
+		r0 = ret.Get(0).(string)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, model.SyncStep, int64) error); ok {
+		r1 = returnFunc(ctx, step, localID)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockBillingDocumentRepository_SaveSync_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SaveSync'
+type MockBillingDocumentRepository_SaveSync_Call struct {
+	*mock.Call
+}
+
+// SaveSync is a helper method to define mock.On call
+//   - ctx context.Context
+//   - step model.SyncStep
+//   - localID int64
+func (_e *MockBillingDocumentRepository_Expecter) SaveSync(ctx any, step any, localID any) *MockBillingDocumentRepository_SaveSync_Call {
+	return &MockBillingDocumentRepository_SaveSync_Call{Call: _e.mock.On("SaveSync", ctx, step, localID)}
+}
+
+func (_c *MockBillingDocumentRepository_SaveSync_Call) Run(run func(ctx context.Context, step model.SyncStep, localID int64)) *MockBillingDocumentRepository_SaveSync_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 model.SyncStep
+		if args[1] != nil {
+			arg1 = args[1].(model.SyncStep)
+		}
+		var arg2 int64
+		if args[2] != nil {
+			arg2 = args[2].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_SaveSync_Call) Return(s string, err error) *MockBillingDocumentRepository_SaveSync_Call {
+	_c.Call.Return(s, err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_SaveSync_Call) RunAndReturn(run func(ctx context.Context, step model.SyncStep, localID int64) (string, error)) *MockBillingDocumentRepository_SaveSync_Call {
 	_c.Call.Return(run)
 	return _c
 }

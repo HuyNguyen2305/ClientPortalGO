@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"clientportal/internal/model"
+	"clientportal/tests/unit/mocks"
 )
 
 // dueSeries is a weekly series whose first job is tomorrow, 07:00, with no job placed yet.
@@ -42,8 +44,10 @@ func TestGenerateDue(t *testing.T) {
 		require.NoError(t, f.svc.GenerateDue(context.Background()))
 	})
 
-	t.Run("a taken slot is skipped and the cursor still moves", func(t *testing.T) {
+	t.Run("a taken slot is skipped, saved for RecurringJob, and the cursor still moves", func(t *testing.T) {
 		f := newBookingFixture(t)
+		f.svc.WithRecurringJob(mocks.NewMockRecurringJobSync(t)) // saved for RetrySyncs, not sent from here
+		f.docs.EXPECT().SaveSkippedVisit(mock.Anything, int64(5), nov12).Return(nil).Once()
 		f.docs.EXPECT().ListDueSeries(mock.Anything, nov12).Return([]int64{5}, nil)
 		f.docs.EXPECT().LockSeries(mock.Anything, int64(5)).Return(dueSeries(f), nil)
 		f.services.EXPECT().Get(mock.Anything, int64(3)).Return(weekly, nil)
@@ -83,8 +87,9 @@ func TestGenerateDue(t *testing.T) {
 		}
 	})
 
-	t.Run("a job whose time has passed is skipped", func(t *testing.T) {
+	t.Run("a job whose time has passed is skipped, and RecurringJob keeps it", func(t *testing.T) {
 		f := newBookingFixture(t)
+		f.svc.WithRecurringJob(mocks.NewMockRecurringJobSync(t)) // no SaveSkippedVisit expectation: a call fails the test
 		run := dueSeries(f)
 		run.FirstStart = time.Date(2026, 11, 11, 9, 0, 0, 0, f.loc) // today 09:00, before the 09:30 clock
 		run.GeneratedThrough = time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
@@ -127,15 +132,28 @@ func TestGenerateDue(t *testing.T) {
 		require.NoError(t, f.svc.GenerateDue(context.Background()))
 	})
 
-	t.Run("a deleted template places nothing and ends the series", func(t *testing.T) {
+	// The repository hides deleted services, so a deleted template is a service that is not found.
+	for _, synced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a deleted template places nothing and ends the series, sync %t", synced), func(t *testing.T) {
+			f := newBookingFixture(t)
+			if synced {
+				f.svc.WithRecurringJob(mocks.NewMockRecurringJobSync(t)) // saved for RetrySyncs, not sent from here
+				f.docs.EXPECT().SaveSync(mock.Anything, model.SyncSeriesEnded, int64(5)).Return("series:5", nil).Once()
+			}
+			f.docs.EXPECT().ListDueSeries(mock.Anything, nov12).Return([]int64{5}, nil)
+			f.docs.EXPECT().LockSeries(mock.Anything, int64(5)).Return(dueSeries(f), nil)
+			f.services.EXPECT().Get(mock.Anything, int64(3)).Return(model.Service{}, fmt.Errorf("get service 3: %w", model.ErrNotFound))
+			f.docs.EXPECT().AdvanceSeries(mock.Anything, int64(5), nov12, true).Return(nil)
+			require.NoError(t, f.svc.GenerateDue(context.Background()))
+		})
+	}
+
+	t.Run("a service that cannot be read does not end the series", func(t *testing.T) {
 		f := newBookingFixture(t)
-		gone := weekly
-		gone.Status = model.ServiceDeleted
 		f.docs.EXPECT().ListDueSeries(mock.Anything, nov12).Return([]int64{5}, nil)
 		f.docs.EXPECT().LockSeries(mock.Anything, int64(5)).Return(dueSeries(f), nil)
-		f.services.EXPECT().Get(mock.Anything, int64(3)).Return(gone, nil)
-		f.docs.EXPECT().AdvanceSeries(mock.Anything, int64(5), nov12, true).Return(nil)
-		require.NoError(t, f.svc.GenerateDue(context.Background()))
+		f.services.EXPECT().Get(mock.Anything, int64(3)).Return(model.Service{}, assert.AnError)
+		assert.ErrorIs(t, f.svc.GenerateDue(context.Background()), assert.AnError)
 	})
 
 	t.Run("one failing series does not stop the next", func(t *testing.T) {

@@ -111,6 +111,7 @@ func (s *BookingService) Book(ctx context.Context, customerID int64, in model.Bo
 	}
 
 	var id int64
+	var stream string
 	err = s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
 		// The customer lock makes the cap exact: a second request waits here and then sees the first booking.
 		if err := tx.LockCustomer(ctx, customerID); err != nil {
@@ -124,17 +125,17 @@ func (s *BookingService) Book(ctx context.Context, customerID int64, in model.Bo
 		if single >= s.maxLive {
 			return fmt.Errorf("%w: you already have %d upcoming bookings; cancel one first", model.ErrConflict, single)
 		}
-		id, err = s.createJob(ctx, tx, svc, customerID, in.LocationID, day, start, nil)
+		if id, err = s.createJob(ctx, tx, svc, customerID, in.LocationID, day, start, nil); err != nil {
+			return err
+		}
+		stream, err = saveSync(ctx, s.sync, tx, model.SyncBookingCreated, id)
 		return err
 	})
 	if err != nil {
 		return model.Booking{}, fmt.Errorf("book: %w", err)
 	}
-	b, err := s.Get(ctx, customerID, id)
-	if err == nil {
-		mirror(ctx, s.sync, "booking", func(ctx context.Context, r RecurringJobSync) error { return r.BookingCreated(ctx, b) })
-	}
-	return b, err
+	mirror(ctx, s.sync, s.docs, stream)
+	return s.Get(ctx, customerID, id)
 }
 
 // createJob writes one estimate and the booking that points at it, copying the template's items.
@@ -197,6 +198,7 @@ func (s *BookingService) BookSeries(ctx context.Context, customerID int64, in mo
 		}
 	}
 	var id int64
+	var stream string
 	err = s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
 		// The customer lock makes both checks exact: a double request waits here and then sees the first series.
 		if err := tx.LockCustomer(ctx, customerID); err != nil {
@@ -217,25 +219,35 @@ func (s *BookingService) BookSeries(ctx context.Context, customerID int64, in mo
 		if running >= s.maxLive {
 			return fmt.Errorf("%w: you already have %d running series; end one first", model.ErrConflict, running)
 		}
-		id, err = tx.CreateSeries(ctx, customerID, in.LocationID, svc.ID, first, firstDay.AddDate(0, 0, -1))
+		if id, err = tx.CreateSeries(ctx, customerID, in.LocationID, svc.ID, first, firstDay.AddDate(0, 0, -1)); err != nil {
+			return err
+		}
+		stream, err = saveSync(ctx, s.sync, tx, model.SyncSeriesCreated, id)
 		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("book series: %w", err)
 	}
-	mirror(ctx, s.sync, "series", func(ctx context.Context, r RecurringJobSync) error {
-		return r.SeriesCreated(ctx, id, customerID, in.LocationID, svc, first)
-	})
+	mirror(ctx, s.sync, s.docs, stream)
 	return id, nil
 }
 
 // EndSeries stops one of the customer's series from placing more jobs. Jobs already placed stay;
 // cancel them one by one.
 func (s *BookingService) EndSeries(ctx context.Context, customerID, id int64) error {
-	if err := s.docs.EndSeries(ctx, customerID, id); err != nil {
+	var stream string
+	err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
+		err := tx.EndSeries(ctx, customerID, id)
+		if err != nil {
+			return err
+		}
+		stream, err = saveSync(ctx, s.sync, tx, model.SyncSeriesEnded, id)
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("end series: %w", err)
 	}
-	mirror(ctx, s.sync, "end series", func(ctx context.Context, r RecurringJobSync) error { return r.SeriesEnded(ctx, id, s.now()) })
+	mirror(ctx, s.sync, s.docs, stream)
 	return nil
 }
 
@@ -276,17 +288,24 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 			return err
 		}
 		customerID = run.CustomerID
-		if svc, err = s.services.Get(ctx, run.ServiceID); err != nil {
+		svc, err = s.services.Get(ctx, run.ServiceID)
+		if errors.Is(err, model.ErrNotFound) { // the template was deleted (its row stays), which ends the series
+			if err := tx.AdvanceSeries(ctx, id, through, true); err != nil {
+				return err
+			}
+			// Only saved here: RetrySyncs sends it, so a slow RecurringJob cannot hold up placing jobs.
+			_, err = saveSync(ctx, s.sync, tx, model.SyncSeriesEnded, id)
+			return err
+		}
+		if err != nil {
 			return err
 		}
 		rule := svc.Recurrence
 		firstDay := s.hours.LocalDay(run.FirstStart)
 		var due []time.Time
-		if svc.Status != model.ServiceDeleted {
-			for _, d := range rule.Days(firstDay, through) {
-				if d.After(run.GeneratedThrough) {
-					due = append(due, d)
-				}
+		for _, d := range rule.Days(firstDay, through) {
+			if d.After(run.GeneratedThrough) {
+				due = append(due, d)
 			}
 		}
 		if len(due) > 0 {
@@ -306,6 +325,11 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 					slog.WarnContext(ctx, "recurring job skipped", "series", id, "date", d.Format(time.DateOnly), "slot_taken", taken)
 					if taken {
 						missed = append(missed, d)
+						if s.sync != nil { // saved only, for RetrySyncs
+							if err := tx.SaveSkippedVisit(ctx, id, d); err != nil {
+								return err
+							}
+						}
 					}
 					continue
 				}
@@ -314,11 +338,11 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 				}
 			}
 		}
-		// A deleted template, or a rule with an end that the cursor has reached, ends the series.
-		done := svc.Status == model.ServiceDeleted
+		// A rule with an end that the cursor has reached ends the series.
+		done := false
 		if rule.Repeats() && rule.EndsKind != model.EndsNever {
 			all := rule.Days(firstDay, time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC))
-			done = done || len(all) == 0 || !all[len(all)-1].After(through)
+			done = len(all) == 0 || !all[len(all)-1].After(through)
 		}
 		return tx.AdvanceSeries(ctx, id, through, done)
 	})
@@ -357,7 +381,7 @@ func (s *BookingService) notifyMissed(ctx context.Context, customerID int64, nam
 // It works while the estimate is draft, open or accepted, but not once it became an invoice or staff
 // started the work. The status is set directly: the public /decline transition keeps `accepted` terminal.
 func (s *BookingService) Cancel(ctx context.Context, customerID, id int64) (model.Booking, error) {
-	var estimateID int64
+	var stream string
 	err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
 		b, err := tx.GetBooking(ctx, customerID, id)
 		if err != nil {
@@ -399,13 +423,16 @@ func (s *BookingService) Cancel(ctx context.Context, customerID, id int64) (mode
 		if !cancelled {
 			return fmt.Errorf("%w: work on booking %d has already started", model.ErrConflict, id)
 		}
-		estimateID = est.ID
-		return tx.UpdateStatus(ctx, est.ID, model.StatusDeclined)
+		if err := tx.UpdateStatus(ctx, est.ID, model.StatusDeclined); err != nil {
+			return err
+		}
+		stream, err = saveSync(ctx, s.sync, tx, model.SyncEstimateCancelled, est.ID)
+		return err
 	})
 	if err != nil {
 		return model.Booking{}, fmt.Errorf("cancel booking: %w", err)
 	}
-	mirror(ctx, s.sync, "cancel", func(ctx context.Context, r RecurringJobSync) error { return r.EstimateCancelled(ctx, estimateID) })
+	mirror(ctx, s.sync, s.docs, stream)
 	return s.Get(ctx, customerID, id)
 }
 

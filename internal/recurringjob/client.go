@@ -71,23 +71,18 @@ func (c *Client) remote(ctx context.Context, kind string, id int64) (string, boo
 	return r, true, nil
 }
 
-// ensure returns the RecurringJob id linked to a portal row, creating the row and the link on first use.
-// When two first uses race, both create a row but only one link wins; both callers get the winner's id, so their
-// jobs hang off the same linked row.
-// shortcut: the loser's row, and one left by a failure between creating it and writing the link, stay unlinked
-// duplicates in RecurringJob; add an advisory lock or an outbox if staff ever trip over them.
-func (c *Client) ensure(ctx context.Context, kind string, id int64, create func() (string, error)) (string, error) {
-	if r, ok, err := c.remote(ctx, kind, id); err != nil || ok {
-		return r, err
-	}
-	r, err := create()
-	if err != nil {
-		return "", err
-	}
+// ensure returns the RecurringJob id linked to a portal row, creating the row on first use. The link is saved first,
+// with a new id, and create inserts the row under that id unless it exists; so a retry after a lost answer, or two
+// first uses at once, end up with one row.
+func (c *Client) ensure(ctx context.Context, kind string, id int64, create func(remoteID string) error) (string, error) {
+	var r string
 	// The no-op UPDATE makes RETURNING give the existing row's id when the link is already there.
-	if err := c.portal.QueryRow(ctx, `INSERT INTO recurringjob_links (kind, local_id, remote_id) VALUES ($1, $2, $3)
-		ON CONFLICT (kind, local_id) DO UPDATE SET kind = EXCLUDED.kind RETURNING remote_id::text`, kind, id, r).Scan(&r); err != nil {
+	if err := c.portal.QueryRow(ctx, `INSERT INTO recurringjob_links (kind, local_id, remote_id) VALUES ($1, $2, gen_random_uuid())
+		ON CONFLICT (kind, local_id) DO UPDATE SET kind = EXCLUDED.kind RETURNING remote_id::text`, kind, id).Scan(&r); err != nil {
 		return "", fmt.Errorf("recurringjob link %s %d: %w", kind, id, err)
+	}
+	if err := create(r); err != nil {
+		return "", fmt.Errorf("recurringjob %s %d: %w", kind, id, err)
 	}
 	return r, nil
 }
@@ -96,76 +91,78 @@ func (c *Client) ensure(ctx context.Context, kind string, id int64, create func(
 // shortcut: a later edit of the portal row (name, address, service name) is not sent, so new jobs keep the old
 // values; update the linked RecurringJob row from the edit handlers if staff dispatch from stale data.
 func (c *Client) customer(ctx context.Context, id int64) (string, error) {
-	return c.ensure(ctx, kindCustomer, id, func() (string, error) {
+	return c.ensure(ctx, kindCustomer, id, func(r string) error {
 		var name string
 		var email, phone *string
 		if err := c.portal.QueryRow(ctx, `SELECT name, email, phone FROM customers WHERE id = $1`, id).Scan(&name, &email, &phone); err != nil {
-			return "", fmt.Errorf("recurringjob customer %d: %w", id, err)
+			return err
 		}
-		var r string
-		err := c.rj.QueryRow(ctx, `INSERT INTO customers (name, email, phone) VALUES ($1, $2, $3) RETURNING id::text`, name, email, phone).Scan(&r)
-		return r, err
+		_, err := c.rj.Exec(ctx, `INSERT INTO customers (id, name, email, phone) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING`, r, name, email, phone)
+		return err
 	})
 }
 
 func (c *Client) location(ctx context.Context, id int64) (string, error) {
-	return c.ensure(ctx, kindLocation, id, func() (string, error) {
+	return c.ensure(ctx, kindLocation, id, func(r string) error {
 		var customerID int64
 		var street, city, state, zip string
 		if err := c.portal.QueryRow(ctx, `SELECT customer_id, street, city, state, postal_code FROM locations WHERE id = $1`, id).
 			Scan(&customerID, &street, &city, &state, &zip); err != nil {
-			return "", fmt.Errorf("recurringjob location %d: %w", id, err)
+			return err
 		}
 		cust, err := c.customer(ctx, customerID)
 		if err != nil {
-			return "", err
+			return err
 		}
-		var r string
-		err = c.rj.QueryRow(ctx, `INSERT INTO locations (customer_id, address_line1, city, state, zip) VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
-			cust, street, city, state, zip).Scan(&r)
-		return r, err
+		_, err = c.rj.Exec(ctx, `INSERT INTO locations (id, customer_id, address_line1, city, state, zip) VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (id) DO NOTHING`, r, cust, street, city, state, zip)
+		return err
 	})
 }
 
 func (c *Client) serviceType(ctx context.Context, svc model.Service) (string, error) {
-	return c.ensure(ctx, kindService, svc.ID, func() (string, error) {
-		var r string
-		err := c.rj.QueryRow(ctx, `INSERT INTO service_types (name) VALUES ($1) RETURNING id::text`, svc.Name).Scan(&r)
-		return r, err
+	return c.ensure(ctx, kindService, svc.ID, func(r string) error {
+		_, err := c.rj.Exec(ctx, `INSERT INTO service_types (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, r, svc.Name)
+		return err
 	})
 }
 
-// job inserts an unconfirmed job for the first visit at start; rule is nil for a single visit.
-func (c *Client) job(ctx context.Context, customerID, locationID int64, svc model.Service, start time.Time, rule []byte) (string, error) {
+// job inserts an unconfirmed job with the given id for the first visit at start; rule is nil for a single visit.
+func (c *Client) job(ctx context.Context, id string, customerID, locationID int64, svc model.Service, start time.Time, rule []byte) error {
 	cust, err := c.customer(ctx, customerID)
 	if err != nil {
-		return "", err
+		return err
 	}
 	loc, err := c.location(ctx, locationID)
 	if err != nil {
-		return "", err
+		return err
 	}
 	st, err := c.serviceType(ctx, svc)
 	if err != nil {
-		return "", err
+		return err
 	}
 	local := start.In(c.loc)
-	var id string
-	err = c.rj.QueryRow(ctx, `INSERT INTO jobs (customer_id, location_id, service_type_id, date, start_time, length_minutes, status, recurrence)
-		VALUES ($1, $2, $3, $4::date, $5::time, $6, 'unconfirmed', $7) RETURNING id::text`,
-		cust, loc, st, local.Format(time.DateOnly), local.Format(time.TimeOnly), svc.DurationMinutes, rule).Scan(&id)
-	if err != nil {
-		return "", fmt.Errorf("recurringjob job: %w", err)
-	}
-	return id, nil
+	_, err = c.rj.Exec(ctx, `INSERT INTO jobs (id, customer_id, location_id, service_type_id, date, start_time, length_minutes, status, recurrence)
+		VALUES ($1, $2, $3, $4, $5::date, $6::time, $7, 'unconfirmed', $8) ON CONFLICT (id) DO NOTHING`,
+		id, cust, loc, st, local.Format(time.DateOnly), local.Format(time.TimeOnly), svc.DurationMinutes, rule)
+	return err
 }
 
-// BookingCreated gives a single booking its own job. It is a no-op once the booking is linked.
-func (c *Client) BookingCreated(ctx context.Context, b model.Booking) error {
+// BookingCreated gives a single booking its own job.
+func (c *Client) BookingCreated(ctx context.Context, bookingID int64) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	_, err := c.ensure(ctx, kindBooking, b.ID, func() (string, error) {
-		return c.job(ctx, b.CustomerID, b.Location.ID, b.Service, b.StartsAt, nil)
+	var customerID, locationID int64
+	var svc model.Service
+	var start time.Time
+	if err := c.portal.QueryRow(ctx, `SELECT b.customer_id, b.location_id, b.starts_at, s.id, s.name,
+			(extract(epoch FROM b.ends_at - b.starts_at) / 60)::int
+		FROM bookings b JOIN services s ON s.id = b.service_id WHERE b.id = $1`, bookingID).
+		Scan(&customerID, &locationID, &start, &svc.ID, &svc.Name, &svc.DurationMinutes); err != nil {
+		return fmt.Errorf("recurringjob booking %d: %w", bookingID, err)
+	}
+	_, err := c.ensure(ctx, kindBooking, bookingID, func(r string) error {
+		return c.job(ctx, r, customerID, locationID, svc, start, nil)
 	})
 	return err
 }
@@ -178,45 +175,75 @@ func (c *Client) CheckSeries(svc model.Service, first time.Time) error {
 
 // SeriesCreated gives a recurring series one job whose recurrence repeats it; the series' bookings are that job's
 // visits, so they get no job of their own.
-// shortcut: the rule is copied at booking; the portal places later jobs from the service's current repeat, so editing
-// that repeat leaves RecurringJob on the old rule; re-send the rule for running series when a service is edited.
-func (c *Client) SeriesCreated(ctx context.Context, seriesID, customerID, locationID int64, svc model.Service, first time.Time) error {
+// shortcut: the rule is copied when the job is made; the portal places later jobs from the service's current repeat, so
+// editing that repeat leaves RecurringJob on the old rule; re-send the rule for running series when a service is edited.
+func (c *Client) SeriesCreated(ctx context.Context, seriesID int64) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	rule, err := RuleJSON(svc.Recurrence, first.In(c.loc))
+	var customerID, locationID int64
+	var svc model.Service
+	var first time.Time
+	r := &svc.Recurrence
+	if err := c.portal.QueryRow(ctx, `SELECT bs.customer_id, bs.location_id, bs.first_starts_at, s.id, s.name, s.duration_minutes,
+			s.repeat_unit, s.repeat_every, COALESCE(s.repeat_by, ''), s.ends_kind, COALESCE(s.ends_after, 0), s.ends_on
+		FROM booking_series bs JOIN services s ON s.id = bs.service_id WHERE bs.id = $1`, seriesID).
+		Scan(&customerID, &locationID, &first, &svc.ID, &svc.Name, &svc.DurationMinutes,
+			&r.Unit, &r.Every, &r.By, &r.EndsKind, &r.EndsAfter, &r.EndsOn); err != nil {
+		return fmt.Errorf("recurringjob series %d: %w", seriesID, err)
+	}
+	rule, err := RuleJSON(*r, first.In(c.loc))
 	if err != nil {
 		return err
 	}
-	_, err = c.ensure(ctx, kindSeries, seriesID, func() (string, error) {
-		return c.job(ctx, customerID, locationID, svc, first, rule)
+	_, err = c.ensure(ctx, kindSeries, seriesID, func(id string) error {
+		return c.job(ctx, id, customerID, locationID, svc, first, rule)
 	})
 	return err
 }
 
-// SeriesEnded stops the series' job from repeating past today, or past the series' last live booking when the portal
-// already placed jobs further out (ending a series keeps those). A series that never reached RecurringJob is ignored.
-func (c *Client) SeriesEnded(ctx context.Context, seriesID int64, today time.Time) error {
+// SeriesEnded stops the series' job from repeating past the day the series ended, or past its last live booking when
+// the portal already placed jobs further out (ending a series keeps those). The rule cannot end before the first visit,
+// so a series that ends earlier has that visit cancelled. A series that never reached RecurringJob is ignored.
+func (c *Client) SeriesEnded(ctx context.Context, seriesID int64) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	job, ok, err := c.remote(ctx, kindSeries, seriesID)
 	if err != nil || !ok {
 		return err
 	}
-	var last *time.Time
-	if err := c.portal.QueryRow(ctx, `SELECT max(starts_at) FROM bookings WHERE series_id = $1 AND cancelled_at IS NULL`, seriesID).Scan(&last); err != nil {
+	var end time.Time
+	if err := c.portal.QueryRow(ctx, `SELECT greatest(s.ended_at,
+			(SELECT max(starts_at) FROM bookings WHERE series_id = s.id AND cancelled_at IS NULL))
+		FROM booking_series s WHERE s.id = $1`, seriesID).Scan(&end); err != nil {
 		return fmt.Errorf("recurringjob end series %d: %w", seriesID, err)
 	}
-	end := today
-	if last != nil && last.After(end) {
-		end = *last
-	}
-	_, err = c.rj.Exec(ctx, `UPDATE jobs SET updated_at = now(),
+	var first string
+	var early bool // the series ended before its first visit
+	err = c.rj.QueryRow(ctx, `UPDATE jobs SET updated_at = now(),
 		recurrence = (recurrence - 'endsAfterCount') || jsonb_build_object('endsType', 'on_date', 'endsOnDate', to_char(greatest($2::date, date), 'YYYY-MM-DD'))
-		WHERE id = $1 AND recurrence IS NOT NULL`, job, end.In(c.loc).Format(time.DateOnly))
+		WHERE id = $1 AND recurrence IS NOT NULL RETURNING date::text, date > $2::date`, job, end.In(c.loc).Format(time.DateOnly)).Scan(&first, &early)
+	if errors.Is(err, pgx.ErrNoRows) { // staff removed the job or its rule: nothing repeats
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("recurringjob end series %d: %w", seriesID, err)
 	}
+	if early {
+		return c.cancelVisit(ctx, job, first)
+	}
 	return nil
+}
+
+// VisitSkipped cancels the series' visit on day, a calendar date, because the portal found its time taken and did not
+// book it. The rest of the series repeats on. A series that never reached RecurringJob is ignored.
+func (c *Client) VisitSkipped(ctx context.Context, seriesID int64, day time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	job, ok, err := c.remote(ctx, kindSeries, seriesID)
+	if err != nil || !ok {
+		return err
+	}
+	return c.cancelVisit(ctx, job, day.Format(time.DateOnly))
 }
 
 // visitOf finds the RecurringJob job and the visit date a portal booking maps to, via the estimate it created.
@@ -240,8 +267,7 @@ func (c *Client) visitOf(ctx context.Context, query string, id int64) (job, date
 	return job, start.In(c.loc).Format(time.DateOnly), true, nil
 }
 
-// EstimateCancelled cancels the visit of a booking whose estimate was declined or cancelled: its occurrence, the
-// unpaid invoices and the unfinished work orders of that visit, under the occurrence lock RecurringJob uses.
+// EstimateCancelled cancels the visit of a booking whose estimate was declined or cancelled.
 func (c *Client) EstimateCancelled(ctx context.Context, estimateID int64) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -249,6 +275,12 @@ func (c *Client) EstimateCancelled(ctx context.Context, estimateID int64) error 
 	if err != nil || !ok {
 		return err
 	}
+	return c.cancelVisit(ctx, job, date)
+}
+
+// cancelVisit cancels a job's visit on date: its occurrence, the unpaid invoices and the unfinished work orders of
+// that visit, under the occurrence lock RecurringJob uses.
+func (c *Client) cancelVisit(ctx context.Context, job, date string) error {
 	tx, err := c.begin(ctx)
 	if err != nil {
 		return fmt.Errorf("recurringjob cancel: %w", err)
@@ -272,16 +304,15 @@ func (c *Client) EstimateCancelled(ctx context.Context, estimateID int64) error 
 	return tx.Commit(ctx)
 }
 
-// InvoicePaid marks the RecurringJob invoice of a fully paid portal invoice paid. It does nothing when RecurringJob
-// has no sent invoice for that visit (not created yet, still a draft, or already paid): RecurringJob numbers an
-// invoice when it is sent, so a draft cannot jump to paid.
-// shortcut: a payment made while that invoice is still a draft is only logged, never replayed; add the outbox
-// from mirror() if staff end up chasing paid customers.
+// InvoicePaid marks the RecurringJob invoice of a fully paid portal invoice paid. While RecurringJob has no sent
+// invoice for that visit (not created yet, or still a draft) it is model.ErrSyncWaiting: RecurringJob numbers an invoice
+// when it is sent, so a draft cannot jump to paid. A portal invoice that is no longer paid, because it was refunded
+// meanwhile, is left alone.
 func (c *Client) InvoicePaid(ctx context.Context, invoiceID int64) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	job, date, ok, err := c.visitOf(ctx, `SELECT b.id, b.series_id, b.starts_at FROM billing_documents d
-		JOIN bookings b ON b.estimate_id = d.converted_from_id WHERE d.id = $1`, invoiceID)
+		JOIN bookings b ON b.estimate_id = d.converted_from_id WHERE d.id = $1 AND d.status = 'paid'`, invoiceID)
 	if err != nil || !ok {
 		return err
 	}
@@ -293,26 +324,26 @@ func (c *Client) InvoicePaid(ctx context.Context, invoiceID int64) error {
 	if tag.RowsAffected() > 0 {
 		return nil
 	}
-	// Nothing was sent. A retry on an invoice already marked paid is fine; otherwise staff will see it unpaid, so say so.
+	// Nothing was sent. A retry on an invoice already marked paid is fine.
 	var paid bool
 	if err := c.rj.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_documents
 		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date = $2::date AND status = 'paid')`, job, date).Scan(&paid); err != nil {
 		return fmt.Errorf("recurringjob invoice paid: %w", err)
 	}
 	if !paid {
-		slog.WarnContext(ctx, "recurringjob has no sent invoice to mark paid", "portal_invoice", invoiceID, "job", job, "date", date)
+		return fmt.Errorf("recurringjob job %s on %s: %w", job, date, model.ErrSyncWaiting)
 	}
 	return nil
 }
 
 // InvoiceRefunded marks the RecurringJob invoice of a portal invoice whose money all went back refunded, which also
 // frees the visit for a new invoice. It does nothing to an invoice that is not paid: one still sent or in draft was
-// never paid there, and a refunded one is a repeat.
+// never paid there, and a refunded one is a repeat. A portal invoice paid again since the refund stays paid.
 func (c *Client) InvoiceRefunded(ctx context.Context, invoiceID int64) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	job, date, ok, err := c.visitOf(ctx, `SELECT b.id, b.series_id, b.starts_at FROM billing_documents d
-		JOIN bookings b ON b.estimate_id = d.converted_from_id WHERE d.id = $1`, invoiceID)
+		JOIN bookings b ON b.estimate_id = d.converted_from_id WHERE d.id = $1 AND d.status <> 'paid'`, invoiceID)
 	if err != nil || !ok {
 		return err
 	}

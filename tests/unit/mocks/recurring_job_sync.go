@@ -49,16 +49,16 @@ func (_m *MockRecurringJobSync) EXPECT() *MockRecurringJobSync_Expecter {
 }
 
 // BookingCreated provides a mock function for the type MockRecurringJobSync
-func (_mock *MockRecurringJobSync) BookingCreated(ctx context.Context, b model.Booking) error {
-	ret := _mock.Called(ctx, b)
+func (_mock *MockRecurringJobSync) BookingCreated(ctx context.Context, bookingID int64) error {
+	ret := _mock.Called(ctx, bookingID)
 
 	if len(ret) == 0 {
 		panic("no return value specified for BookingCreated")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, model.Booking) error); ok {
-		r0 = returnFunc(ctx, b)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) error); ok {
+		r0 = returnFunc(ctx, bookingID)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -72,20 +72,20 @@ type MockRecurringJobSync_BookingCreated_Call struct {
 
 // BookingCreated is a helper method to define mock.On call
 //   - ctx context.Context
-//   - b model.Booking
-func (_e *MockRecurringJobSync_Expecter) BookingCreated(ctx any, b any) *MockRecurringJobSync_BookingCreated_Call {
-	return &MockRecurringJobSync_BookingCreated_Call{Call: _e.mock.On("BookingCreated", ctx, b)}
+//   - bookingID int64
+func (_e *MockRecurringJobSync_Expecter) BookingCreated(ctx any, bookingID any) *MockRecurringJobSync_BookingCreated_Call {
+	return &MockRecurringJobSync_BookingCreated_Call{Call: _e.mock.On("BookingCreated", ctx, bookingID)}
 }
 
-func (_c *MockRecurringJobSync_BookingCreated_Call) Run(run func(ctx context.Context, b model.Booking)) *MockRecurringJobSync_BookingCreated_Call {
+func (_c *MockRecurringJobSync_BookingCreated_Call) Run(run func(ctx context.Context, bookingID int64)) *MockRecurringJobSync_BookingCreated_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
 			arg0 = args[0].(context.Context)
 		}
-		var arg1 model.Booking
+		var arg1 int64
 		if args[1] != nil {
-			arg1 = args[1].(model.Booking)
+			arg1 = args[1].(int64)
 		}
 		run(
 			arg0,
@@ -100,7 +100,7 @@ func (_c *MockRecurringJobSync_BookingCreated_Call) Return(err error) *MockRecur
 	return _c
 }
 
-func (_c *MockRecurringJobSync_BookingCreated_Call) RunAndReturn(run func(ctx context.Context, b model.Booking) error) *MockRecurringJobSync_BookingCreated_Call {
+func (_c *MockRecurringJobSync_BookingCreated_Call) RunAndReturn(run func(ctx context.Context, bookingID int64) error) *MockRecurringJobSync_BookingCreated_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -334,16 +334,16 @@ func (_c *MockRecurringJobSync_InvoiceRefunded_Call) RunAndReturn(run func(ctx c
 }
 
 // SeriesCreated provides a mock function for the type MockRecurringJobSync
-func (_mock *MockRecurringJobSync) SeriesCreated(ctx context.Context, seriesID int64, customerID int64, locationID int64, svc model.Service, first time.Time) error {
-	ret := _mock.Called(ctx, seriesID, customerID, locationID, svc, first)
+func (_mock *MockRecurringJobSync) SeriesCreated(ctx context.Context, seriesID int64) error {
+	ret := _mock.Called(ctx, seriesID)
 
 	if len(ret) == 0 {
 		panic("no return value specified for SeriesCreated")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int64, int64, model.Service, time.Time) error); ok {
-		r0 = returnFunc(ctx, seriesID, customerID, locationID, svc, first)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) error); ok {
+		r0 = returnFunc(ctx, seriesID)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -358,15 +358,11 @@ type MockRecurringJobSync_SeriesCreated_Call struct {
 // SeriesCreated is a helper method to define mock.On call
 //   - ctx context.Context
 //   - seriesID int64
-//   - customerID int64
-//   - locationID int64
-//   - svc model.Service
-//   - first time.Time
-func (_e *MockRecurringJobSync_Expecter) SeriesCreated(ctx any, seriesID any, customerID any, locationID any, svc any, first any) *MockRecurringJobSync_SeriesCreated_Call {
-	return &MockRecurringJobSync_SeriesCreated_Call{Call: _e.mock.On("SeriesCreated", ctx, seriesID, customerID, locationID, svc, first)}
+func (_e *MockRecurringJobSync_Expecter) SeriesCreated(ctx any, seriesID any) *MockRecurringJobSync_SeriesCreated_Call {
+	return &MockRecurringJobSync_SeriesCreated_Call{Call: _e.mock.On("SeriesCreated", ctx, seriesID)}
 }
 
-func (_c *MockRecurringJobSync_SeriesCreated_Call) Run(run func(ctx context.Context, seriesID int64, customerID int64, locationID int64, svc model.Service, first time.Time)) *MockRecurringJobSync_SeriesCreated_Call {
+func (_c *MockRecurringJobSync_SeriesCreated_Call) Run(run func(ctx context.Context, seriesID int64)) *MockRecurringJobSync_SeriesCreated_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -376,29 +372,9 @@ func (_c *MockRecurringJobSync_SeriesCreated_Call) Run(run func(ctx context.Cont
 		if args[1] != nil {
 			arg1 = args[1].(int64)
 		}
-		var arg2 int64
-		if args[2] != nil {
-			arg2 = args[2].(int64)
-		}
-		var arg3 int64
-		if args[3] != nil {
-			arg3 = args[3].(int64)
-		}
-		var arg4 model.Service
-		if args[4] != nil {
-			arg4 = args[4].(model.Service)
-		}
-		var arg5 time.Time
-		if args[5] != nil {
-			arg5 = args[5].(time.Time)
-		}
 		run(
 			arg0,
 			arg1,
-			arg2,
-			arg3,
-			arg4,
-			arg5,
 		)
 	})
 	return _c
@@ -409,22 +385,22 @@ func (_c *MockRecurringJobSync_SeriesCreated_Call) Return(err error) *MockRecurr
 	return _c
 }
 
-func (_c *MockRecurringJobSync_SeriesCreated_Call) RunAndReturn(run func(ctx context.Context, seriesID int64, customerID int64, locationID int64, svc model.Service, first time.Time) error) *MockRecurringJobSync_SeriesCreated_Call {
+func (_c *MockRecurringJobSync_SeriesCreated_Call) RunAndReturn(run func(ctx context.Context, seriesID int64) error) *MockRecurringJobSync_SeriesCreated_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // SeriesEnded provides a mock function for the type MockRecurringJobSync
-func (_mock *MockRecurringJobSync) SeriesEnded(ctx context.Context, seriesID int64, today time.Time) error {
-	ret := _mock.Called(ctx, seriesID, today)
+func (_mock *MockRecurringJobSync) SeriesEnded(ctx context.Context, seriesID int64) error {
+	ret := _mock.Called(ctx, seriesID)
 
 	if len(ret) == 0 {
 		panic("no return value specified for SeriesEnded")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, time.Time) error); ok {
-		r0 = returnFunc(ctx, seriesID, today)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) error); ok {
+		r0 = returnFunc(ctx, seriesID)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -439,12 +415,69 @@ type MockRecurringJobSync_SeriesEnded_Call struct {
 // SeriesEnded is a helper method to define mock.On call
 //   - ctx context.Context
 //   - seriesID int64
-//   - today time.Time
-func (_e *MockRecurringJobSync_Expecter) SeriesEnded(ctx any, seriesID any, today any) *MockRecurringJobSync_SeriesEnded_Call {
-	return &MockRecurringJobSync_SeriesEnded_Call{Call: _e.mock.On("SeriesEnded", ctx, seriesID, today)}
+func (_e *MockRecurringJobSync_Expecter) SeriesEnded(ctx any, seriesID any) *MockRecurringJobSync_SeriesEnded_Call {
+	return &MockRecurringJobSync_SeriesEnded_Call{Call: _e.mock.On("SeriesEnded", ctx, seriesID)}
 }
 
-func (_c *MockRecurringJobSync_SeriesEnded_Call) Run(run func(ctx context.Context, seriesID int64, today time.Time)) *MockRecurringJobSync_SeriesEnded_Call {
+func (_c *MockRecurringJobSync_SeriesEnded_Call) Run(run func(ctx context.Context, seriesID int64)) *MockRecurringJobSync_SeriesEnded_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRecurringJobSync_SeriesEnded_Call) Return(err error) *MockRecurringJobSync_SeriesEnded_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockRecurringJobSync_SeriesEnded_Call) RunAndReturn(run func(ctx context.Context, seriesID int64) error) *MockRecurringJobSync_SeriesEnded_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// VisitSkipped provides a mock function for the type MockRecurringJobSync
+func (_mock *MockRecurringJobSync) VisitSkipped(ctx context.Context, seriesID int64, day time.Time) error {
+	ret := _mock.Called(ctx, seriesID, day)
+
+	if len(ret) == 0 {
+		panic("no return value specified for VisitSkipped")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, time.Time) error); ok {
+		r0 = returnFunc(ctx, seriesID, day)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockRecurringJobSync_VisitSkipped_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'VisitSkipped'
+type MockRecurringJobSync_VisitSkipped_Call struct {
+	*mock.Call
+}
+
+// VisitSkipped is a helper method to define mock.On call
+//   - ctx context.Context
+//   - seriesID int64
+//   - day time.Time
+func (_e *MockRecurringJobSync_Expecter) VisitSkipped(ctx any, seriesID any, day any) *MockRecurringJobSync_VisitSkipped_Call {
+	return &MockRecurringJobSync_VisitSkipped_Call{Call: _e.mock.On("VisitSkipped", ctx, seriesID, day)}
+}
+
+func (_c *MockRecurringJobSync_VisitSkipped_Call) Run(run func(ctx context.Context, seriesID int64, day time.Time)) *MockRecurringJobSync_VisitSkipped_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -467,12 +500,12 @@ func (_c *MockRecurringJobSync_SeriesEnded_Call) Run(run func(ctx context.Contex
 	return _c
 }
 
-func (_c *MockRecurringJobSync_SeriesEnded_Call) Return(err error) *MockRecurringJobSync_SeriesEnded_Call {
+func (_c *MockRecurringJobSync_VisitSkipped_Call) Return(err error) *MockRecurringJobSync_VisitSkipped_Call {
 	_c.Call.Return(err)
 	return _c
 }
 
-func (_c *MockRecurringJobSync_SeriesEnded_Call) RunAndReturn(run func(ctx context.Context, seriesID int64, today time.Time) error) *MockRecurringJobSync_SeriesEnded_Call {
+func (_c *MockRecurringJobSync_VisitSkipped_Call) RunAndReturn(run func(ctx context.Context, seriesID int64, day time.Time) error) *MockRecurringJobSync_VisitSkipped_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -67,7 +67,7 @@ func businessNow(cfg config.Config) func() time.Time {
 	return func() time.Time { return time.Now().In(cfg.Hours.Loc) }
 }
 
-// NewBookings returns the booking service; main also runs its GenerateDue on a timer. mailer announces
+// NewBookings returns the booking service; main also runs its GenerateDue and RetrySyncs on timers. mailer announces
 // recurring jobs that could not be placed.
 func NewBookings(pool *pgxpool.Pool, cfg config.Config, mailer service.Mailer) *service.BookingService {
 	q := cfg.QueryTimeout
