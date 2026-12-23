@@ -12,14 +12,19 @@ type SyncStep string
 const (
 	SyncBookingCreated    SyncStep = "booking_created"
 	SyncSeriesCreated     SyncStep = "series_created"
+	SyncSeriesUpdated     SyncStep = "series_updated"
+	SyncSeriesRuleChanged SyncStep = "series_rule_changed"
 	SyncSeriesEnded       SyncStep = "series_ended"
 	SyncVisitSkipped      SyncStep = "visit_skipped"
 	SyncEstimateCancelled SyncStep = "estimate_cancelled"
 	SyncInvoicePaid       SyncStep = "invoice_paid"
 	SyncInvoiceRefunded   SyncStep = "invoice_refunded"
+	SyncCustomerUpdated   SyncStep = "customer_updated"
+	SyncLocationUpdated   SyncStep = "location_updated"
+	SyncServiceUpdated    SyncStep = "service_updated"
 )
 
-// Sync is a saved step; LocalID is the booking, series, estimate or invoice it is about. VisitDate, a calendar date,
+// Sync is a saved step; LocalID is the portal row it is about. VisitDate, a calendar date,
 // is set for a skipped visit only.
 type Sync struct {
 	ID        int64

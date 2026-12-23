@@ -14,7 +14,7 @@ import (
 const adminKey = "0123456789abcdef0123456789abcdef" // the minimum length
 
 func TestLoad(t *testing.T) {
-	keys := []string{"DATABASE_URL", "ADMIN_API_KEY", "PORT", "DB_MAX_CONNS", "QUERY_TIMEOUT", "BOOKING_MAX_LIVE", "SESSION_TTL", "MAIL_API_KEY", "MAIL_FROM", "RESET_URL_BASE", "APP_ENV", "TRUSTED_PROXIES", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_CURRENCY", "RECURRINGJOB_DATABASE_URL", "RECURRINGJOB_SCHEMA"}
+	keys := []string{"DATABASE_URL", "ADMIN_API_KEY", "PORT", "DB_MAX_CONNS", "QUERY_TIMEOUT", "BOOKING_MAX_LIVE", "SESSION_TTL", "MAIL_API_KEY", "MAIL_FROM", "RESET_URL_BASE", "APP_ENV", "TRUSTED_PROXIES", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_CURRENCY", "RECURRINGJOB_DATABASE_URL", "RECURRINGJOB_SCHEMA", "TAX_RATE"}
 	tests := []struct {
 		name    string
 		env     map[string]string
@@ -60,6 +60,9 @@ func TestLoad(t *testing.T) {
 		{"missing database url", map[string]string{"ADMIN_API_KEY": adminKey}, config.Config{}, true},
 		{"missing admin key", map[string]string{"DATABASE_URL": "postgres://x"}, config.Config{}, true},
 		{"bad max conns", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "DB_MAX_CONNS": "many"}, config.Config{}, true},
+		{"tax rate", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "TAX_RATE": "8.25"},
+			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3, TaxRate: 82500}, false},
+		{"bad tax rate", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "TAX_RATE": "8.25%"}, config.Config{}, true},
 		{"bad timeout", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "QUERY_TIMEOUT": "soon"}, config.Config{}, true},
 	}
 	for _, tt := range tests {

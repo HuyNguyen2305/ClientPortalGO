@@ -226,13 +226,15 @@ Detail response. List rows are the same without `items`.
   "document_date": "2026-12-10",
   "location": {"id": 3, "street": "West Loop 1604 South", "city": "San Antonio", "state": "TX", "postal_code": "12341"},
   "items": [{"id": 40, "name": "Bi-Monthly Service", "description": "General maintenance", "quantity": 1, "unit_price_cents": 6500, "total_cents": 6500}],
-  "subtotal_cents": 6500, "total_cents": 6500,
+  "subtotal_cents": 6500, "tax_cents": 0, "total_cents": 6500,
   "amount_paid_cents": 6500, "balance_due_cents": 0
 }
 ```
 
 - Estimates omit `amount_paid_cents` and `balance_due_cents`.
-- `subtotal_cents` equals `total_cents` until tax or discounts exist.
+- `total_cents` is `subtotal_cents` plus `tax_cents`. The tax is `TAX_RATE` percent of the subtotal, rounded half up to
+  the cent, and is stored on the document (migration 000026): a new rate changes only later documents and edited drafts.
+  An invoice made from an estimate keeps the estimate's tax. One rate, every service, no exemptions.
 - The location is joined in the list query, so a list is one SQL statement.
 - Paginated list: `{"data": [...], "next_cursor": "..."}`. `next_cursor` is absent on the last
   page. The cursor is an opaque encoding of the last row's `(document_date, id)`.
@@ -336,7 +338,7 @@ No goroutines run inside a transaction, because a `pgx.Tx` is not safe for concu
 
 ## Out of scope
 
-- Tax, discounts and due dates, and therefore an "overdue" status.
+- Discounts and due dates, and therefore an "overdue" status.
 - "Available Credits" on the invoice detail, the "Pay" action and payment methods.
 - Soft delete: only drafts can be deleted, and they are removed outright.
 - Login, PDF generation, gRPC, work orders, documents.

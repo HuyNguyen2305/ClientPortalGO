@@ -93,16 +93,36 @@ func (r *Services) Create(ctx context.Context, s model.Service) (model.Service, 
 	return out, nil
 }
 
-// Update replaces a service's fields and items; $17 is the id.
+// repeatChanged compares the repeat rule, without its end, of rows old and u.
+const repeatChanged = `(old.repeat_unit, old.repeat_every, COALESCE(old.repeat_by, '')) IS DISTINCT FROM (u.repeat_unit, u.repeat_every, COALESCE(u.repeat_by, ''))`
+
+// Update replaces a service's fields and items; $17 is the id. A new repeat rule marks the running series for their
+// split, with the rule they followed until now; a new length or end alone saves a step that updates their
+// RecurringJob jobs.
 func (r *Services) Update(ctx context.Context, s model.Service) (model.Service, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	out, err := scanService(r.db.QueryRow(ctx, `
-		WITH s AS (
+		WITH old AS (SELECT * FROM services WHERE id = $17 AND status <> 'deleted' FOR UPDATE),
+		u AS (
 			UPDATE services SET name = $1, duration_minutes = $2, price_cents = $3, color = $4, repeat_unit = $5,
 				repeat_every = $6, repeat_by = $7, ends_kind = $8, ends_after = $9, ends_on = $10,
 				set_confirmed = $11, updated_at = now()
-			WHERE id = $17 AND status <> 'deleted' RETURNING `+serviceColumns+`),
+			WHERE id = (SELECT id FROM old) RETURNING `+serviceColumns+`),
+		s AS (SELECT * FROM u),
+		o AS (`+saveEditSQL("service")+`),
+		split AS (
+			UPDATE booking_series bs SET replaced_rule = COALESCE(bs.replaced_rule, jsonb_build_object(
+				'unit', old.repeat_unit, 'every', old.repeat_every, 'by', old.repeat_by, 'ends_kind', old.ends_kind,
+				'ends_after', old.ends_after, 'ends_on', old.ends_on, 'minutes', old.duration_minutes))
+			FROM old, u WHERE bs.service_id = u.id AND bs.ended_at IS NULL AND `+repeatChanged+`),
+		upd AS (
+			INSERT INTO recurringjob_outbox (step, local_id, stream)
+			SELECT 'series_updated', bs.id, 'series:' || bs.id
+			FROM old, u JOIN booking_series bs ON bs.service_id = u.id AND bs.ended_at IS NULL AND bs.replaced_rule IS NULL
+			JOIN recurringjob_links l ON l.kind = 'series' AND l.local_id = bs.id
+			WHERE NOT `+repeatChanged+` AND (old.duration_minutes, old.ends_kind, old.ends_after, old.ends_on)
+				IS DISTINCT FROM (u.duration_minutes, u.ends_kind, u.ends_after, u.ends_on)),
 		d AS (DELETE FROM service_items WHERE service_id = $17 AND EXISTS (SELECT 1 FROM s)),
 		i AS (`+insertItems+`)
 		SELECT `+serviceColumns+` FROM s`, append(writeArgs(s), s.ID)...))
@@ -111,6 +131,25 @@ func (r *Services) Update(ctx context.Context, s model.Service) (model.Service, 
 	}
 	out.Items = s.Items
 	return out, nil
+}
+
+// RuleChangeStarts returns the first starts of the service's running series when its repeat rule, without its end,
+// differs from r, and none when it is the same.
+func (r *Services) RuleChangeStarts(ctx context.Context, id int64, rule model.Recurrence) ([]time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	rows, err := r.db.Query(ctx, `SELECT DISTINCT bs.first_starts_at FROM booking_series bs JOIN services s ON s.id = bs.service_id
+		WHERE s.id = $1 AND bs.ended_at IS NULL
+		  AND (s.repeat_unit, s.repeat_every, COALESCE(s.repeat_by, '')) IS DISTINCT FROM ($2::text, $3::int, $4::text)
+		ORDER BY 1`, id, rule.Unit, rule.Every, rule.By)
+	if err != nil {
+		return nil, fmt.Errorf("running series of service %d: %w", id, err)
+	}
+	starts, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		return nil, fmt.Errorf("running series of service %d: %w", id, err)
+	}
+	return starts, nil
 }
 
 // withItems fills Items for every service with one query.

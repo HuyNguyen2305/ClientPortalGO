@@ -17,6 +17,10 @@ type RecurringJobSync interface {
 	CheckSeries(svc model.Service, first time.Time) error
 	BookingCreated(ctx context.Context, bookingID int64) error
 	SeriesCreated(ctx context.Context, seriesID int64) error
+	// SeriesUpdated gives the series' job its service's current end and length, and leaves its repeat alone.
+	SeriesUpdated(ctx context.Context, seriesID int64) error
+	// SeriesRuleChanged gives the job of a series with nothing placed its service's current repeat, end and length.
+	SeriesRuleChanged(ctx context.Context, seriesID int64) error
 	SeriesEnded(ctx context.Context, seriesID int64) error
 	// VisitSkipped cancels the series' visit on day, which the portal could not book.
 	VisitSkipped(ctx context.Context, seriesID int64, day time.Time) error
@@ -25,6 +29,10 @@ type RecurringJobSync interface {
 	InvoicePaid(ctx context.Context, invoiceID int64) error
 	// InvoiceRefunded marks the visit's paid RecurringJob invoice refunded, once a portal invoice has all its money back.
 	InvoiceRefunded(ctx context.Context, invoiceID int64) error
+	// CustomerUpdated, LocationUpdated and ServiceUpdated overwrite RecurringJob's copy with the portal's row.
+	CustomerUpdated(ctx context.Context, customerID int64) error
+	LocationUpdated(ctx context.Context, locationID int64) error
+	ServiceUpdated(ctx context.Context, serviceID int64) error
 }
 
 // VisitLister reads a customer's jobs back from RecurringJob_Go.
@@ -95,6 +103,10 @@ func runSync(ctx context.Context, sync RecurringJobSync, s model.Sync) error {
 		return sync.BookingCreated(ctx, s.LocalID)
 	case model.SyncSeriesCreated:
 		return sync.SeriesCreated(ctx, s.LocalID)
+	case model.SyncSeriesUpdated:
+		return sync.SeriesUpdated(ctx, s.LocalID)
+	case model.SyncSeriesRuleChanged:
+		return sync.SeriesRuleChanged(ctx, s.LocalID)
 	case model.SyncSeriesEnded:
 		return sync.SeriesEnded(ctx, s.LocalID)
 	case model.SyncVisitSkipped:
@@ -105,6 +117,12 @@ func runSync(ctx context.Context, sync RecurringJobSync, s model.Sync) error {
 		return sync.InvoicePaid(ctx, s.LocalID)
 	case model.SyncInvoiceRefunded:
 		return sync.InvoiceRefunded(ctx, s.LocalID)
+	case model.SyncCustomerUpdated:
+		return sync.CustomerUpdated(ctx, s.LocalID)
+	case model.SyncLocationUpdated:
+		return sync.LocationUpdated(ctx, s.LocalID)
+	case model.SyncServiceUpdated:
+		return sync.ServiceUpdated(ctx, s.LocalID)
 	}
 	return fmt.Errorf("unknown sync step %q", s.Step)
 }

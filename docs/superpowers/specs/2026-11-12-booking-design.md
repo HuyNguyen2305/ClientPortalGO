@@ -351,6 +351,17 @@ the services as `RecurringJobSync` and `VisitLister`; without the URL both are n
   or cancelled estimate cancels the visit's occurrence, unpaid invoices and unfinished work orders
   (`EstimateCancelled`); a fully paid portal invoice marks the matching sent RecurringJob invoice paid
   (`InvoicePaid`, retried until staff have sent it).
+- **Edits.** The customer, location and service rows are copied at first use. Editing one that has a copy saves a
+  `customer_updated`, `location_updated` or `service_updated` step (migration 000024) in the edit's own statement, and
+  the timer overwrites the copy's name, email and phone, address, or service name. The portal wins over changes staff
+  made there. The portal's length limits match RecurringJob's columns (postal code 20, city and state 100, email 255).
+- **A new repeat rule on running series.** RecurringJob works out past visits from the rule too, and an open past visit
+  locks the later ones, so the rule of a job that has begun is never replaced. The service edit marks its running series
+  (`booking_series.replaced_rule`, migration 000025) and `GenerateDue` splits each one: the placed visits and their job
+  move to an ended series with the old rule, and the series keeps its id and goes on from its next visit with a new job.
+  Placed visits count toward "ends after N" (`prior_visits`). A series with nothing placed yet gets the new rule on
+  its job (`series_rule_changed`); an edit of only the length or end changes just those there (`series_updated`). An edit is a 409 when a running series cannot follow it: the
+  service stops repeating, or RecurringJob cannot repeat it exactly.
 - **Outbox.** Each step is saved in `recurringjob_outbox` (migration 000023) in the portal change's own transaction and
   runs right after the commit; a failure never fails the portal action. `RetrySyncs`, on a one-minute timer, retries
   what is left after 1, 2, 4 ... then every 60 minutes, and never gives up. Claiming a step books its next try first, so
@@ -368,9 +379,7 @@ the services as `RecurringJobSync` and `VisitLister`; without the URL both are n
 - **Known limits:**
   - A clash is found only when the visit is placed (`JOB_LEAD_HOURS` ahead); until then RecurringJob shows both jobs.
   - A payment that waited is marked paid up to an hour after staff send the RecurringJob invoice.
-  - The RecurringJob customer, location and service rows are copied once, at first use; a later edit of the portal
-    row is not sent. Likewise a series' rule is copied at booking, so editing the service's repeat afterwards
-    changes the portal's jobs but not RecurringJob's rule.
+  - A visit already booked shows a series' new length in RecurringJob, while the portal keeps the old one.
   - Ending a series ends its RecurringJob rule on the day of the last live booking the portal already placed, not
     on today.
 

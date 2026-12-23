@@ -48,10 +48,36 @@ func TestCatalog_CreateValidates(t *testing.T) {
 
 func TestCatalog_UpdateKeepsID(t *testing.T) {
 	repo := mocks.NewMockServiceRepository(t)
+	repo.EXPECT().RuleChangeStarts(mock.Anything, int64(4), mock.Anything).Return(nil, nil)
 	repo.EXPECT().Update(mock.Anything, mock.MatchedBy(func(s model.Service) bool { return s.ID == 4 })).
 		Return(model.Service{}, model.ErrNotFound)
 	_, err := service.NewCatalog(repo).Update(context.Background(), 4, model.Service{Name: "x", DurationMinutes: 15})
 	assert.True(t, errors.Is(err, model.ErrNotFound), "got %v", err)
+}
+
+func TestCatalog_UpdateRefusesARuleRunningSeriesCannotFollow(t *testing.T) {
+	first := time.Date(2027, 1, 31, 15, 0, 0, 0, time.UTC)
+	monthly := model.Recurrence{Unit: model.RepeatMonthly, Every: 1}
+	for _, tt := range []struct {
+		name    string
+		rule    model.Recurrence
+		checked bool
+	}{
+		{"it stops repeating", model.Recurrence{}, false},
+		{"RecurringJob cannot repeat it", monthly, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := mocks.NewMockServiceRepository(t) // no Update expectation: a call fails the test
+			repo.EXPECT().RuleChangeStarts(mock.Anything, int64(4), mock.Anything).Return([]time.Time{first}, nil)
+			sync := mocks.NewMockRecurringJobSync(t)
+			if tt.checked {
+				sync.EXPECT().CheckSeries(mock.Anything, first).Return(errors.New("day 31"))
+			}
+			_, err := service.NewCatalog(repo).WithRecurringJob(sync).Update(context.Background(), 4,
+				model.Service{Name: "x", DurationMinutes: 15, Recurrence: tt.rule})
+			assert.ErrorIs(t, err, model.ErrConflict)
+		})
+	}
 }
 
 func TestCatalog_RecurrenceValidation(t *testing.T) {

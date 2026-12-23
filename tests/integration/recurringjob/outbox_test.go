@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -438,4 +439,107 @@ func TestASkippedVisitIsCancelledInRecurringJob(t *testing.T) {
 		w.retry(t)
 		check(t, w)
 	})
+}
+
+func TestPortalEditsReachRecurringJob(t *testing.T) {
+	edit := func(t *testing.T, w world) {
+		t.Helper()
+		for path, body := range map[string]map[string]any{
+			fmt.Sprintf("/api/v1/customers/%d", w.customer):  {"name": "Will Saliba", "email": "will@example.test", "phone": "210-555-0100"},
+			fmt.Sprintf("/api/v1/locations/%d", w.location):  {"street": "9 New Road", "city": "Austin", "state": "TX", "postal_code": "78701"},
+			fmt.Sprintf("/api/v1/services/%d", w.service.ID): {"name": "First Service", "duration_minutes": 45, "price_cents": 9000},
+		} {
+			rec := w.app.Do(t, http.MethodPut, path, w.customer, body)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		}
+	}
+	check := func(t *testing.T, w world) {
+		t.Helper()
+		assert.Zero(t, w.pending(t))
+		assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM jobs j JOIN customers c ON c.id = j.customer_id
+			JOIN locations l ON l.id = j.location_id JOIN service_types s ON s.id = j.service_type_id
+			WHERE c.name = 'Will Saliba' AND c.email = 'will@example.test' AND c.phone = '210-555-0100'
+			  AND l.address_line1 = '9 New Road' AND l.city = 'Austin' AND l.state = 'TX' AND l.zip = '78701' AND s.name = 'First Service'`))
+	}
+
+	t.Run("an edit replaces the copy, staff changes included", func(t *testing.T) {
+		w := newWorld(t)
+		w.book(t, "09:30")
+		_, err := w.app.RJ.Exec(t.Context(), `UPDATE customers SET name = 'Staff Name', phone = '1'`)
+		require.NoError(t, err)
+		edit(t, w)
+		require.Equal(t, 3, w.pending(t))
+		w.retry(t)
+		check(t, w)
+	})
+	t.Run("after an outage", func(t *testing.T) {
+		w := newWorld(t)
+		w.book(t, "09:30")
+		for _, table := range []string{"customers", "locations", "service_types"} {
+			_, err := w.app.RJ.Exec(t.Context(), `ALTER TABLE `+table+` RENAME TO `+table+`_down`)
+			require.NoError(t, err)
+		}
+		edit(t, w)
+		w.retry(t)
+		require.Equal(t, 3, w.pending(t), "still down")
+		for _, table := range []string{"customers", "locations", "service_types"} {
+			_, err := w.app.RJ.Exec(t.Context(), `ALTER TABLE `+table+`_down RENAME TO `+table)
+			require.NoError(t, err)
+		}
+		w.retry(t)
+		check(t, w)
+	})
+	t.Run("a record RecurringJob has no copy of saves nothing, and its first booking copies the edit", func(t *testing.T) {
+		w := newWorld(t)
+		edit(t, w)
+		require.Zero(t, w.pending(t))
+		w.book(t, "09:30")
+		check(t, w)
+	})
+	t.Run("a refused edit saves nothing", func(t *testing.T) {
+		w := newWorld(t)
+		w.book(t, "09:30")
+		rec := w.app.Do(t, http.MethodPut, fmt.Sprintf("/api/v1/locations/%d", w.location+1), w.customer, map[string]any{"street": "9 New Road", "city": "Austin", "state": "TX", "postal_code": "78701"})
+		require.Equal(t, http.StatusNotFound, rec.Code)
+		assert.Zero(t, w.pending(t))
+	})
+}
+
+// Everything the portal accepts must fit RecurringJob's columns, or its bookings could never be mirrored.
+func TestTheLongestPortalValuesFitRecurringJob(t *testing.T) {
+	w := newWorld(t)
+	w.book(t, "09:30")
+	x := func(n int) string { return strings.Repeat("x", n) }
+	address := func(city, state, zip int) map[string]any {
+		return map[string]any{"street": x(200), "city": x(city), "state": x(state), "postal_code": x(zip)}
+	}
+	path := fmt.Sprintf("/api/v1/locations/%d", w.location)
+	for _, tooLong := range []map[string]any{address(101, 100, 20), address(100, 101, 20), address(100, 100, 21)} {
+		assert.Equal(t, http.StatusBadRequest, w.app.Do(t, http.MethodPut, path, w.customer, tooLong).Code)
+	}
+	email := func(n int) string { // the local part is at most 64 characters, a domain label 63
+		domain := x(63) + "." + x(63) + "." + x(60)
+		return strings.Repeat("a", n-len(domain)-1) + "@" + domain
+	}
+	customer := fmt.Sprintf("/api/v1/customers/%d", w.customer)
+	require.Equal(t, http.StatusBadRequest, w.app.Do(t, http.MethodPut, customer, 0, map[string]any{"name": "Will", "email": email(256)}).Code)
+
+	require.Equal(t, http.StatusOK, w.app.Do(t, http.MethodPut, path, w.customer, address(100, 100, 20)).Code)
+	rec := w.app.Do(t, http.MethodPut, customer, 0, map[string]any{"name": x(200), "phone": x(50)})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	w.retry(t)
+	assert.Zero(t, w.pending(t))
+}
+
+func TestEditStepsMigrationDownKeepsTheOlderSteps(t *testing.T) {
+	w := newWorld(t)
+	_, err := w.app.Pool.Exec(t.Context(), `INSERT INTO recurringjob_outbox (step, local_id, stream) VALUES ('customer_updated', 1, 'customer:1'), ('series_ended', 1, 'series:1')`)
+	require.NoError(t, err)
+	for _, dir := range []string{"down", "up"} {
+		sql, err := os.ReadFile("../../../migrations/000024_recurringjob_edits." + dir + ".sql")
+		require.NoError(t, err)
+		_, err = w.app.Pool.Exec(t.Context(), string(sql))
+		require.NoError(t, err, dir)
+		assert.Equal(t, 1, w.pending(t))
+	}
 }

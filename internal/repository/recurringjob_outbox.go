@@ -18,7 +18,7 @@ const saveSyncSQL = `
 	SELECT $1::text, $2::bigint, v.stream, v.gate FROM (
 		SELECT 'booking:' || $2::bigint AS stream, NULL::text AS gate WHERE $1::text = 'booking_created'
 		UNION ALL
-		SELECT 'series:' || $2::bigint, NULL WHERE $1::text IN ('series_created', 'series_ended')
+		SELECT 'series:' || $2::bigint, NULL WHERE $1::text IN ('series_created', 'series_rule_changed', 'series_ended')
 		UNION ALL
 		SELECT 'booking:' || b.id, 'series:' || b.series_id FROM bookings b
 		WHERE $1::text = 'estimate_cancelled' AND b.estimate_id = $2::bigint
@@ -28,6 +28,14 @@ const saveSyncSQL = `
 		WHERE $1::text IN ('invoice_paid', 'invoice_refunded') AND d.id = $2::bigint
 	) v
 	RETURNING stream`
+
+// saveEditSQL is a CTE body that saves the step of an edit whose changed row is in CTE `u`, when RecurringJob has a copy
+// of that row. It runs with the edit, in one statement, so neither is stored without the other. kind is the link's.
+func saveEditSQL(kind string) string {
+	return `INSERT INTO recurringjob_outbox (step, local_id, stream)
+		SELECT '` + kind + `_updated', u.id, '` + kind + `:' || u.id
+		FROM u JOIN recurringjob_links l ON l.kind = '` + kind + `' AND l.local_id = u.id`
+}
 
 // SaveSync records a step to mirror into RecurringJob and returns its stream, "" when there is nothing to mirror.
 // Call it inside WithTx, with the change it mirrors.
@@ -65,7 +73,7 @@ func (r *BillingDocuments) ClaimSync(ctx context.Context, stream string) (model.
 	defer cancel()
 	var s model.Sync
 	err := r.db.QueryRow(ctx, `
-		UPDATE recurringjob_outbox SET attempts = attempts + 1,
+		UPDATE recurringjob_outbox SET attempts = attempts + 1, claimed_at = now(),
 			next_attempt_at = now() + least(interval '1 minute' * power(2, least(attempts, 6)), interval '1 hour')
 		WHERE id = (
 			SELECT o.id FROM recurringjob_outbox o

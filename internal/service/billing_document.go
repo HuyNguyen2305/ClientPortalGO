@@ -24,7 +24,7 @@ type BillingDocumentRepository interface {
 	ListItems(ctx context.Context, documentID int64) ([]model.Item, error)
 	// List returns documents with their locations, without items, newest first.
 	List(ctx context.Context, f model.DocumentFilter) ([]model.BillingDocument, error)
-	// Update replaces title, date, location, total and items.
+	// Update replaces title, date, location, tax, total and items.
 	Update(ctx context.Context, d model.BillingDocument) error
 	Delete(ctx context.Context, id int64) error
 	UpdateStatus(ctx context.Context, id int64, status model.Status) error
@@ -56,11 +56,18 @@ type BillingDocumentRepository interface {
 	// EndSeries ends the customer's running series; a missing, foreign or ended one is ErrNotFound.
 	EndSeries(ctx context.Context, customerID, id int64) error
 	// ListDueSeries returns the ids of running series with dates after their cursor up to through, or whose service
-	// was deleted.
+	// was deleted or got a new repeat rule.
 	ListDueSeries(ctx context.Context, through time.Time) ([]int64, error)
 	// LockSeries returns a running series and locks it until the transaction ends; one another
 	// instance holds, or one that has ended, is ErrNotFound.
 	LockSeries(ctx context.Context, id int64) (model.SeriesRun, error)
+	// CountSeriesVisits counts the visits placed for the series, cancelled ones included.
+	CountSeriesVisits(ctx context.Context, id int64) (int, error)
+	// KeepSeriesRule clears the mark of a changed rule on a series that needs no split.
+	KeepSeriesRule(ctx context.Context, id int64) error
+	// SplitSeries moves the series' placed visits to a new, ended series and returns that one's id; the series goes on
+	// from nextStart. It is ErrConflict while a RecurringJob step of the series may be running.
+	SplitSeries(ctx context.Context, id int64, nextStart time.Time, priorVisits int) (int64, error)
 	// AdvanceSeries moves the series cursor to through, and ends the series when done.
 	AdvanceSeries(ctx context.Context, id int64, through time.Time, done bool) error
 	// SeriesJobEstimate returns the customer and estimate of a booking that is a job of a series;
@@ -107,6 +114,13 @@ type BillingDocumentService struct {
 	locs LocationRepository
 	now  func() time.Time
 	sync RecurringJobSync // nil when RecurringJob_Go is not connected
+	tax  model.TaxRate
+}
+
+// WithTax adds sales tax to documents from now on and returns the service.
+func (s *BillingDocumentService) WithTax(rate model.TaxRate) *BillingDocumentService {
+	s.tax = rate
+	return s
 }
 
 // WithRecurringJob mirrors cancelled visits and paid invoices into RecurringJob_Go through sync and returns the service.
@@ -139,6 +153,8 @@ func (s *BillingDocumentService) Create(ctx context.Context, customerID int64, p
 	if err != nil {
 		return model.BillingDocument{}, err
 	}
+	subtotal := model.SumItems(in.Items)
+	tax := s.tax.On(subtotal)
 	var id int64
 	err = s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
 		var err error
@@ -149,7 +165,8 @@ func (s *BillingDocumentService) Create(ctx context.Context, customerID int64, p
 			Title:        in.Title,
 			Status:       model.StatusDraft,
 			DocumentDate: in.DocumentDate,
-			TotalCents:   model.SumItems(in.Items),
+			TaxCents:     tax,
+			TotalCents:   subtotal + tax,
 			Items:        in.Items,
 		})
 		return err
@@ -229,7 +246,9 @@ func (s *BillingDocumentService) Update(ctx context.Context, customerID int64, p
 		}
 		doc.Location = model.Location{ID: in.LocationID}
 		doc.Title, doc.DocumentDate, doc.Items = in.Title, in.DocumentDate, in.Items
-		doc.TotalCents = model.SumItems(in.Items)
+		subtotal := model.SumItems(in.Items)
+		doc.TaxCents = s.tax.On(subtotal)
+		doc.TotalCents = subtotal + doc.TaxCents
 		return tx.Update(ctx, doc)
 	})
 	if err != nil {
@@ -467,7 +486,8 @@ func convertEstimate(ctx context.Context, tx BillingDocumentRepository, est mode
 		Title:           est.Title,
 		Status:          model.StatusDraft,
 		DocumentDate:    time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC),
-		TotalCents:      model.SumItems(items),
+		TaxCents:        est.TaxCents, // not the current rate: the customer accepted this price
+		TotalCents:      model.SumItems(items) + est.TaxCents,
 		ConvertedFromID: &est.ID,
 		Items:           items,
 	})

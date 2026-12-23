@@ -62,3 +62,25 @@ func TestRecurrenceDays(t *testing.T) {
 		})
 	}
 }
+
+func TestRecurrenceNext(t *testing.T) {
+	day := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
+	for _, tt := range []struct {
+		name               string
+		r                  model.Recurrence
+		first, after, want time.Time
+	}{
+		{"the first date itself", model.Recurrence{Unit: model.RepeatDaily, Every: 1}, day(2026, 11, 12), day(2026, 11, 11), day(2026, 11, 12)},
+		{"keeps the phase", model.Recurrence{Unit: model.RepeatWeekly, Every: 2}, day(2026, 11, 12), day(2026, 11, 12), day(2026, 11, 26)},
+		{"skips months without the day", model.Recurrence{Unit: model.RepeatMonthly, Every: 1}, day(2027, 1, 31), day(2027, 1, 31), day(2027, 3, 31)},
+		{"ignores the end", model.Recurrence{Unit: model.RepeatDaily, Every: 1, EndsKind: model.EndsAfter, EndsAfter: 1}, day(2026, 11, 12), day(2026, 11, 20), day(2026, 11, 21)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := tt.r.Next(tt.first, tt.after)
+			assert.True(t, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+	_, ok := model.Recurrence{Unit: model.RepeatYearly, Every: 1000}.Next(day(2026, 1, 1), day(9500, 1, 1))
+	assert.False(t, ok)
+}

@@ -72,6 +72,8 @@ type SeriesRun struct {
 	LocationID       int64
 	FirstStart       time.Time
 	GeneratedThrough time.Time // the last calendar date placed or skipped, midnight UTC
+	RuleChanged      bool      // its service's repeat rule changed, and the series is still to be split
+	PriorVisits      int       // visits placed before an earlier split
 }
 
 // BookingInput is a customer's booking request; Date and Time are business-local.

@@ -221,3 +221,71 @@ func TestCompleteSeriesJob(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// A service's new repeat rule reaches its running series in the job run.
+func TestGenerateDueFollowsANewRule(t *testing.T) {
+	daily := weekly
+	daily.Recurrence.Unit = model.RepeatDaily
+	// begun has placed its visit of Nov 12, so the next daily one is Nov 13.
+	begun := func(f bookingFixture) model.SeriesRun {
+		run := dueSeries(f)
+		run.GeneratedThrough, run.RuleChanged = nov12, true
+		return run
+	}
+	setup := func(t *testing.T, run func(bookingFixture) model.SeriesRun, svc model.Service) bookingFixture {
+		f := newBookingFixture(t)
+		f.svc.WithRecurringJob(mocks.NewMockRecurringJobSync(t)) // steps are saved for RetrySyncs, not sent from here
+		f.docs.EXPECT().ListDueSeries(mock.Anything, nov12).Return([]int64{5}, nil)
+		f.docs.EXPECT().LockSeries(mock.Anything, int64(5)).Return(run(f), nil)
+		f.services.EXPECT().Get(mock.Anything, int64(3)).Return(svc, nil)
+		return f
+	}
+	nov13 := func(f bookingFixture) any {
+		return mock.MatchedBy(time.Date(2026, 11, 13, 7, 0, 0, 0, f.loc).Equal)
+	}
+
+	t.Run("a series that has begun is split at its next visit", func(t *testing.T) {
+		f := setup(t, begun, daily)
+		f.docs.EXPECT().CountSeriesVisits(mock.Anything, int64(5)).Return(1, nil)
+		f.docs.EXPECT().SplitSeries(mock.Anything, int64(5), nov13(f), 1).Return(int64(6), nil)
+		f.docs.EXPECT().SaveSync(mock.Anything, model.SyncSeriesEnded, int64(6)).Return("series:6", nil)
+		f.docs.EXPECT().SaveSync(mock.Anything, model.SyncSeriesCreated, int64(5)).Return("series:5", nil)
+		f.docs.EXPECT().AdvanceSeries(mock.Anything, int64(5), nov12, false).Return(nil)
+		require.NoError(t, f.svc.GenerateDue(context.Background()))
+	})
+
+	t.Run("a running step postpones the split", func(t *testing.T) {
+		f := setup(t, begun, daily)
+		f.docs.EXPECT().CountSeriesVisits(mock.Anything, int64(5)).Return(1, nil)
+		f.docs.EXPECT().SplitSeries(mock.Anything, int64(5), nov13(f), 1).Return(int64(0), model.ErrConflict)
+		require.NoError(t, f.svc.GenerateDue(context.Background())) // no AdvanceSeries: nothing is placed meanwhile
+	})
+
+	t.Run("a series with nothing placed only updates its job", func(t *testing.T) {
+		f := setup(t, func(f bookingFixture) model.SeriesRun {
+			run := dueSeries(f)
+			run.FirstStart, run.GeneratedThrough, run.RuleChanged = run.FirstStart.AddDate(0, 0, 30), nov12.AddDate(0, 0, 29), true
+			return run
+		}, daily)
+		f.docs.EXPECT().KeepSeriesRule(mock.Anything, int64(5)).Return(nil)
+		f.docs.EXPECT().SaveSync(mock.Anything, model.SyncSeriesRuleChanged, int64(5)).Return("series:5", nil)
+		f.docs.EXPECT().AdvanceSeries(mock.Anything, int64(5), nov12, false).Return(nil)
+		require.NoError(t, f.svc.GenerateDue(context.Background()))
+	})
+
+	onNov12 := nov12
+	for name, end := range map[string]func(*model.Recurrence){
+		"count used up": func(r *model.Recurrence) { r.EndsKind, r.EndsAfter = model.EndsAfter, 1 },
+		"end date past": func(r *model.Recurrence) { r.EndsKind, r.EndsOn = model.EndsOnDate, &onNov12 },
+	} {
+		t.Run("a new rule without a next visit ends the series: "+name, func(t *testing.T) {
+			svc := daily
+			end(&svc.Recurrence)
+			f := setup(t, begun, svc)
+			f.docs.EXPECT().CountSeriesVisits(mock.Anything, int64(5)).Return(1, nil)
+			f.docs.EXPECT().AdvanceSeries(mock.Anything, int64(5), nov12, true).Return(nil)
+			f.docs.EXPECT().SaveSync(mock.Anything, model.SyncSeriesEnded, int64(5)).Return("series:5", nil)
+			require.NoError(t, f.svc.GenerateDue(context.Background()))
+		})
+	}
+}

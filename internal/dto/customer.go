@@ -5,7 +5,7 @@ import "clientportal/internal/model"
 // CustomerRequest is the body for creating or updating a customer.
 type CustomerRequest struct {
 	Name  string  `json:"name" binding:"required,max=200"`
-	Email *string `json:"email" binding:"omitempty,email,max=320"`
+	Email *string `json:"email" binding:"omitempty,email,max=255"`
 	Phone *string `json:"phone" binding:"omitempty,max=50"`
 }
 

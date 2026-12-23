@@ -47,6 +47,8 @@ type Config struct {
 	Hours          model.Hours
 	// MaxLiveBookings is how many upcoming bookings one customer may hold.
 	MaxLiveBookings int
+	// TaxRate is the sales tax added to every new estimate and invoice, from TAX_RATE; zero adds none.
+	TaxRate model.TaxRate
 }
 
 // schemaName is the pattern RecurringJob_Go accepts for a tenant schema.
@@ -162,6 +164,9 @@ func Load() (Config, error) {
 	cfg.Hours = hours
 	if cfg.MaxLiveBookings, err = positiveInt("BOOKING_MAX_LIVE", "3"); err != nil {
 		return Config{}, err
+	}
+	if cfg.TaxRate, err = model.ParseTaxRate(envOr("TAX_RATE", "0")); err != nil {
+		return Config{}, fmt.Errorf("TAX_RATE: %w", err)
 	}
 	return cfg, nil
 }

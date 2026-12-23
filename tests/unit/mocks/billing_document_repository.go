@@ -687,6 +687,72 @@ func (_c *MockBillingDocumentRepository_CountLiveSeries_Call) RunAndReturn(run f
 	return _c
 }
 
+// CountSeriesVisits provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) CountSeriesVisits(ctx context.Context, id int64) (int, error) {
+	ret := _mock.Called(ctx, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CountSeriesVisits")
+	}
+
+	var r0 int
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) (int, error)); ok {
+		return returnFunc(ctx, id)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) int); ok {
+		r0 = returnFunc(ctx, id)
+	} else {
+		r0 = ret.Get(0).(int)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64) error); ok {
+		r1 = returnFunc(ctx, id)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockBillingDocumentRepository_CountSeriesVisits_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CountSeriesVisits'
+type MockBillingDocumentRepository_CountSeriesVisits_Call struct {
+	*mock.Call
+}
+
+// CountSeriesVisits is a helper method to define mock.On call
+//   - ctx context.Context
+//   - id int64
+func (_e *MockBillingDocumentRepository_Expecter) CountSeriesVisits(ctx any, id any) *MockBillingDocumentRepository_CountSeriesVisits_Call {
+	return &MockBillingDocumentRepository_CountSeriesVisits_Call{Call: _e.mock.On("CountSeriesVisits", ctx, id)}
+}
+
+func (_c *MockBillingDocumentRepository_CountSeriesVisits_Call) Run(run func(ctx context.Context, id int64)) *MockBillingDocumentRepository_CountSeriesVisits_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_CountSeriesVisits_Call) Return(n int, err error) *MockBillingDocumentRepository_CountSeriesVisits_Call {
+	_c.Call.Return(n, err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_CountSeriesVisits_Call) RunAndReturn(run func(ctx context.Context, id int64) (int, error)) *MockBillingDocumentRepository_CountSeriesVisits_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CountUpcomingSingles provides a mock function for the type MockBillingDocumentRepository
 func (_mock *MockBillingDocumentRepository) CountUpcomingSingles(ctx context.Context, customerID int64, now time.Time) (int, error) {
 	ret := _mock.Called(ctx, customerID, now)
@@ -1596,6 +1662,63 @@ func (_c *MockBillingDocumentRepository_HasPaymentKey_Call) RunAndReturn(run fun
 	return _c
 }
 
+// KeepSeriesRule provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) KeepSeriesRule(ctx context.Context, id int64) error {
+	ret := _mock.Called(ctx, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for KeepSeriesRule")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) error); ok {
+		r0 = returnFunc(ctx, id)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockBillingDocumentRepository_KeepSeriesRule_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'KeepSeriesRule'
+type MockBillingDocumentRepository_KeepSeriesRule_Call struct {
+	*mock.Call
+}
+
+// KeepSeriesRule is a helper method to define mock.On call
+//   - ctx context.Context
+//   - id int64
+func (_e *MockBillingDocumentRepository_Expecter) KeepSeriesRule(ctx any, id any) *MockBillingDocumentRepository_KeepSeriesRule_Call {
+	return &MockBillingDocumentRepository_KeepSeriesRule_Call{Call: _e.mock.On("KeepSeriesRule", ctx, id)}
+}
+
+func (_c *MockBillingDocumentRepository_KeepSeriesRule_Call) Run(run func(ctx context.Context, id int64)) *MockBillingDocumentRepository_KeepSeriesRule_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_KeepSeriesRule_Call) Return(err error) *MockBillingDocumentRepository_KeepSeriesRule_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_KeepSeriesRule_Call) RunAndReturn(run func(ctx context.Context, id int64) error) *MockBillingDocumentRepository_KeepSeriesRule_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // List provides a mock function for the type MockBillingDocumentRepository
 func (_mock *MockBillingDocumentRepository) List(ctx context.Context, f model.DocumentFilter) ([]model.BillingDocument, error) {
 	ret := _mock.Called(ctx, f)
@@ -2483,6 +2606,84 @@ func (_c *MockBillingDocumentRepository_SeriesJobEstimate_Call) Return(customerI
 }
 
 func (_c *MockBillingDocumentRepository_SeriesJobEstimate_Call) RunAndReturn(run func(ctx context.Context, bookingID int64) (int64, int64, bool, error)) *MockBillingDocumentRepository_SeriesJobEstimate_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// SplitSeries provides a mock function for the type MockBillingDocumentRepository
+func (_mock *MockBillingDocumentRepository) SplitSeries(ctx context.Context, id int64, nextStart time.Time, priorVisits int) (int64, error) {
+	ret := _mock.Called(ctx, id, nextStart, priorVisits)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SplitSeries")
+	}
+
+	var r0 int64
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, time.Time, int) (int64, error)); ok {
+		return returnFunc(ctx, id, nextStart, priorVisits)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, time.Time, int) int64); ok {
+		r0 = returnFunc(ctx, id, nextStart, priorVisits)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, time.Time, int) error); ok {
+		r1 = returnFunc(ctx, id, nextStart, priorVisits)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockBillingDocumentRepository_SplitSeries_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SplitSeries'
+type MockBillingDocumentRepository_SplitSeries_Call struct {
+	*mock.Call
+}
+
+// SplitSeries is a helper method to define mock.On call
+//   - ctx context.Context
+//   - id int64
+//   - nextStart time.Time
+//   - priorVisits int
+func (_e *MockBillingDocumentRepository_Expecter) SplitSeries(ctx any, id any, nextStart any, priorVisits any) *MockBillingDocumentRepository_SplitSeries_Call {
+	return &MockBillingDocumentRepository_SplitSeries_Call{Call: _e.mock.On("SplitSeries", ctx, id, nextStart, priorVisits)}
+}
+
+func (_c *MockBillingDocumentRepository_SplitSeries_Call) Run(run func(ctx context.Context, id int64, nextStart time.Time, priorVisits int)) *MockBillingDocumentRepository_SplitSeries_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 time.Time
+		if args[2] != nil {
+			arg2 = args[2].(time.Time)
+		}
+		var arg3 int
+		if args[3] != nil {
+			arg3 = args[3].(int)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_SplitSeries_Call) Return(n int64, err error) *MockBillingDocumentRepository_SplitSeries_Call {
+	_c.Call.Return(n, err)
+	return _c
+}
+
+func (_c *MockBillingDocumentRepository_SplitSeries_Call) RunAndReturn(run func(ctx context.Context, id int64, nextStart time.Time, priorVisits int) (int64, error)) *MockBillingDocumentRepository_SplitSeries_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -107,18 +107,21 @@ var Hours = func() model.Hours {
 }()
 
 // New starts the API on a fresh, migrated database.
-func New(t *testing.T) *App { return build(t, "") }
+func New(t *testing.T) *App { return build(t, "", 0) }
+
+// NewWithTax is New with a sales tax rate.
+func NewWithTax(t *testing.T, rate model.TaxRate) *App { return build(t, "", rate) }
 
 // NewWithRecurringJob is New plus a RecurringJob_Go tenant schema built from the SQL files in migrationsDir (that
 // repo's migrations folder), with the sync switched on.
-func NewWithRecurringJob(t *testing.T, migrationsDir string) *App { return build(t, migrationsDir) }
+func NewWithRecurringJob(t *testing.T, migrationsDir string) *App { return build(t, migrationsDir, 0) }
 
-func build(t *testing.T, rjMigrations string) *App {
+func build(t *testing.T, rjMigrations string, tax model.TaxRate) *App {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	pool := testdb.New(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	cfg := config.Config{StripeWebhookSecret: WebhookSecret, AdminAPIKey: AdminKey, QueryTimeout: 5 * time.Second, SessionTTL: time.Hour, ResetURLBase: ResetURL, Hours: Hours, MaxLiveBookings: 3}
+	cfg := config.Config{StripeWebhookSecret: WebhookSecret, AdminAPIKey: AdminKey, QueryTimeout: 5 * time.Second, SessionTTL: time.Hour, ResetURLBase: ResetURL, Hours: Hours, MaxLiveBookings: 3, TaxRate: tax}
 	gw := &FakeGateway{Cards: map[string][]model.Card{}, Charges: map[string]int64{}}
 	mailer := &FakeMailer{}
 	a := &App{Pool: pool, Gateway: gw, Mailer: mailer, Jobs: app.NewBookings(pool, cfg, mailer)}

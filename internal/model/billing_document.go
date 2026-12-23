@@ -97,6 +97,7 @@ type BillingDocument struct {
 	Title           string
 	Status          Status
 	DocumentDate    time.Time
+	TaxCents        int64 // the part of TotalCents that is sales tax
 	TotalCents      int64
 	AmountPaidCents int64
 	ConvertedFromID *int64

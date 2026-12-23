@@ -169,13 +169,13 @@ func (r *BillingDocuments) EndSeries(ctx context.Context, customerID, id int64) 
 }
 
 // ListDueSeries returns the ids of running series with dates after their cursor up to `through`, and of those whose
-// service was deleted, which are due to end.
+// service was deleted or got a new repeat rule, which are due to end or to be split.
 func (r *BillingDocuments) ListDueSeries(ctx context.Context, through time.Time) ([]int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	rows, err := r.db.Query(ctx,
 		`SELECT id FROM booking_series WHERE ended_at IS NULL
-		   AND (generated_through < $1 OR service_id IN (SELECT id FROM services WHERE status = 'deleted')) ORDER BY id`, through)
+		   AND (generated_through < $1 OR replaced_rule IS NOT NULL OR service_id IN (SELECT id FROM services WHERE status = 'deleted')) ORDER BY id`, through)
 	if err != nil {
 		return nil, fmt.Errorf("list due series: %w", err)
 	}
@@ -193,13 +193,78 @@ func (r *BillingDocuments) LockSeries(ctx context.Context, id int64) (model.Seri
 	defer cancel()
 	var s model.SeriesRun
 	err := r.db.QueryRow(ctx,
-		`SELECT id, service_id, customer_id, location_id, first_starts_at, generated_through
+		`SELECT id, service_id, customer_id, location_id, first_starts_at, generated_through,
+		        replaced_rule IS NOT NULL, prior_visits
 		 FROM booking_series WHERE id = $1 AND ended_at IS NULL FOR UPDATE SKIP LOCKED`, id).
-		Scan(&s.ID, &s.ServiceID, &s.CustomerID, &s.LocationID, &s.FirstStart, &s.GeneratedThrough)
+		Scan(&s.ID, &s.ServiceID, &s.CustomerID, &s.LocationID, &s.FirstStart, &s.GeneratedThrough, &s.RuleChanged, &s.PriorVisits)
 	if err != nil {
 		return model.SeriesRun{}, fmt.Errorf("lock series %d: %w", id, mapErr(err))
 	}
 	return s, nil
+}
+
+// CountSeriesVisits counts the visits placed for the series, cancelled ones included.
+func (r *BillingDocuments) CountSeriesVisits(ctx context.Context, id int64) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var n int
+	if err := r.db.QueryRow(ctx, `SELECT count(*) FROM bookings WHERE series_id = $1`, id).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count visits of series %d: %w", id, err)
+	}
+	return n, nil
+}
+
+// KeepSeriesRule clears the mark of a changed rule on a series that needs no split.
+func (r *BillingDocuments) KeepSeriesRule(ctx context.Context, id int64) error {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	if _, err := r.db.Exec(ctx, `UPDATE booking_series SET replaced_rule = NULL WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("keep rule of series %d: %w", id, err)
+	}
+	return nil
+}
+
+// SplitSeries moves the series' placed visits, with their RecurringJob job and saved steps, to a new series that has
+// ended and keeps the old rule, and returns that one's id. The series itself, so its customer's number for it, goes on
+// from nextStart with priorVisits behind it. It is ErrConflict while a step of the series may be running: a try is
+// far shorter than a minute. Call it inside WithTx after LockSeries.
+func (r *BillingDocuments) SplitSeries(ctx context.Context, id int64, nextStart time.Time, priorVisits int) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var old int64
+	if err := r.db.QueryRow(ctx,
+		`INSERT INTO booking_series (customer_id, location_id, service_id, first_starts_at, generated_through, ended_at, replaced_rule, prior_visits, created_at)
+		 SELECT customer_id, location_id, service_id, first_starts_at, generated_through, now(), replaced_rule, prior_visits, created_at
+		 FROM booking_series WHERE id = $1 RETURNING id`, id).Scan(&old); err != nil {
+		return 0, fmt.Errorf("split series %d: %w", id, mapErr(err))
+	}
+	// The bookings first: this waits for a cancel in progress, whose step is then there to be moved below.
+	if _, err := r.db.Exec(ctx, `UPDATE bookings SET series_id = $2 WHERE series_id = $1`, id, old); err != nil {
+		return 0, fmt.Errorf("split series %d: %w", id, mapErr(err))
+	}
+	var running bool
+	if err := r.db.QueryRow(ctx,
+		`WITH moved AS (
+		     UPDATE recurringjob_outbox SET
+		         local_id = CASE WHEN stream = 'series:' || $1::bigint THEN $2 ELSE local_id END,
+		         stream = CASE WHEN stream = 'series:' || $1::bigint THEN 'series:' || $2::bigint ELSE stream END,
+		         gate = CASE WHEN gate = 'series:' || $1::bigint THEN 'series:' || $2::bigint ELSE gate END
+		     WHERE stream = 'series:' || $1::bigint OR gate = 'series:' || $1::bigint RETURNING stream, claimed_at)
+		 SELECT EXISTS (SELECT 1 FROM moved WHERE stream = 'series:' || $2::bigint AND claimed_at > now() - interval '1 minute')`,
+		id, old).Scan(&running); err != nil {
+		return 0, fmt.Errorf("split series %d: %w", id, mapErr(err))
+	}
+	if running {
+		return 0, fmt.Errorf("split series %d: %w: a RecurringJob step is running", id, model.ErrConflict)
+	}
+	if _, err := r.db.Exec(ctx, `UPDATE recurringjob_links SET local_id = $2 WHERE kind = 'series' AND local_id = $1`, id, old); err != nil {
+		return 0, fmt.Errorf("split series %d: %w", id, mapErr(err))
+	}
+	if _, err := r.db.Exec(ctx, `UPDATE booking_series SET first_starts_at = $2, prior_visits = $3, replaced_rule = NULL WHERE id = $1`,
+		id, nextStart, priorVisits); err != nil {
+		return 0, fmt.Errorf("split series %d: %w", id, mapErr(err))
+	}
+	return old, nil
 }
 
 // AdvanceSeries moves the series cursor to `through`, and ends the series when done.

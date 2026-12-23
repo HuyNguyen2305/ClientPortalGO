@@ -24,6 +24,13 @@ type BookingService struct {
 	maxLive  int // upcoming live single bookings, and running series, one customer may hold
 	now      func() time.Time
 	sync     RecurringJobSync // nil when RecurringJob_Go is not connected
+	tax      model.TaxRate
+}
+
+// WithTax adds sales tax to the estimates of jobs booked from now on and returns the service.
+func (s *BookingService) WithTax(rate model.TaxRate) *BookingService {
+	s.tax = rate
+	return s
 }
 
 // NewBookingService returns a booking service; a customer may hold at most maxLive upcoming bookings and
@@ -142,6 +149,8 @@ func (s *BookingService) Book(ctx context.Context, customerID int64, in model.Bo
 func (s *BookingService) createJob(ctx context.Context, tx BillingDocumentRepository, svc model.Service,
 	customerID, locationID int64, day, start time.Time, seriesID *int64) (int64, error) {
 	items := svc.EstimateItems()
+	subtotal := model.SumItems(items)
+	tax := s.tax.On(subtotal)
 	// The customer's confirmation is the request, so the estimate starts open unless the template says draft.
 	status := model.StatusOpen
 	if !svc.SetConfirmed {
@@ -154,7 +163,8 @@ func (s *BookingService) createJob(ctx context.Context, tx BillingDocumentReposi
 		Title:        svc.Name,
 		Status:       status,
 		DocumentDate: day,
-		TotalCents:   model.SumItems(items),
+		TaxCents:     tax,
+		TotalCents:   subtotal + tax,
 		Items:        items,
 	})
 	if err != nil {
@@ -278,6 +288,7 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 	var missed []time.Time // dates whose slot another booking holds
 	var svc model.Service
 	var customerID int64
+	var errSplitLater error
 	err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
 		missed = nil
 		run, err := tx.LockSeries(ctx, id)
@@ -290,17 +301,29 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 		customerID = run.CustomerID
 		svc, err = s.services.Get(ctx, run.ServiceID)
 		if errors.Is(err, model.ErrNotFound) { // the template was deleted (its row stays), which ends the series
-			if err := tx.AdvanceSeries(ctx, id, through, true); err != nil {
-				return err
-			}
-			// Only saved here: RetrySyncs sends it, so a slow RecurringJob cannot hold up placing jobs.
-			_, err = saveSync(ctx, s.sync, tx, model.SyncSeriesEnded, id)
-			return err
+			return s.finishSeries(ctx, tx, id, through)
 		}
 		if err != nil {
 			return err
 		}
 		rule := svc.Recurrence
+		if run.RuleChanged {
+			var used bool
+			if run, used, err = s.followNewRule(ctx, tx, run, rule); errors.Is(err, model.ErrConflict) {
+				errSplitLater = err
+			}
+			if err != nil {
+				return err
+			}
+			if used {
+				return s.finishSeries(ctx, tx, id, through)
+			}
+		}
+		if rule.EndsKind == model.EndsAfter {
+			if rule.EndsAfter -= run.PriorVisits; rule.EndsAfter < 1 { // the visits before the split used it up
+				return s.finishSeries(ctx, tx, id, through)
+			}
+		}
 		firstDay := s.hours.LocalDay(run.FirstStart)
 		var due []time.Time
 		for _, d := range rule.Days(firstDay, through) {
@@ -346,11 +369,60 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 		}
 		return tx.AdvanceSeries(ctx, id, through, done)
 	})
+	if errSplitLater != nil { // rolled back; the next run tries again
+		slog.InfoContext(ctx, "series split waits", "series", id, "err", errSplitLater)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	s.notifyMissed(ctx, customerID, svc.Name, missed)
 	return nil
+}
+
+// finishSeries ends a series for a reason RecurringJob does not know. The step is only saved: RetrySyncs sends it, so a
+// slow RecurringJob cannot hold up placing jobs.
+func (s *BookingService) finishSeries(ctx context.Context, tx BillingDocumentRepository, id int64, through time.Time) error {
+	if err := tx.AdvanceSeries(ctx, id, through, true); err != nil {
+		return err
+	}
+	_, err := saveSync(ctx, s.sync, tx, model.SyncSeriesEnded, id)
+	return err
+}
+
+// followNewRule moves a locked series to its service's new repeat rule and returns it as it goes on. RecurringJob works
+// out past visits from the rule too, so a series that has begun is split: its visits stay behind with the old rule, and
+// it starts again at its next visit. One with nothing placed yet only gets its job updated. used is true when the new
+// rule ends before a next visit: nothing is changed then, and the series is for the caller to end.
+func (s *BookingService) followNewRule(ctx context.Context, tx BillingDocumentRepository, run model.SeriesRun, rule model.Recurrence) (out model.SeriesRun, used bool, err error) {
+	firstDay := s.hours.LocalDay(run.FirstStart)
+	if run.GeneratedThrough.Before(firstDay) {
+		if err := tx.KeepSeriesRule(ctx, run.ID); err != nil {
+			return run, false, err
+		}
+		_, err := saveSync(ctx, s.sync, tx, model.SyncSeriesRuleChanged, run.ID)
+		return run, false, err
+	}
+	visits, err := tx.CountSeriesVisits(ctx, run.ID)
+	if err != nil {
+		return run, false, err
+	}
+	next, ok := rule.Next(firstDay, run.GeneratedThrough)
+	prior := run.PriorVisits + visits
+	if !ok || (rule.EndsKind == model.EndsOnDate && next.After(*rule.EndsOn)) || (rule.EndsKind == model.EndsAfter && prior >= rule.EndsAfter) {
+		return run, true, nil
+	}
+	start := s.hours.SameTime(next, run.FirstStart)
+	old, err := tx.SplitSeries(ctx, run.ID, start, prior)
+	if err != nil {
+		return run, false, err
+	}
+	run.FirstStart, run.PriorVisits = start, prior
+	if _, err := saveSync(ctx, s.sync, tx, model.SyncSeriesEnded, old); err != nil {
+		return run, false, err
+	}
+	_, err = saveSync(ctx, s.sync, tx, model.SyncSeriesCreated, run.ID)
+	return run, false, err
 }
 
 // notifyMissed emails the customer that these dates of their recurring service could not be booked
