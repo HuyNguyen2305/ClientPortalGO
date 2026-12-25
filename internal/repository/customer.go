@@ -73,15 +73,18 @@ func (r *Customers) List(ctx context.Context, afterID int64, limit int) ([]model
 }
 
 // Update replaces a customer's name, email and phone. A blank email keeps the old one when the
-// customer has a password, because the email is their login.
+// customer has a password, because the email is their login. RecurringJob's copy is updated later, through the outbox.
 func (r *Customers) Update(ctx context.Context, c model.Customer) (model.Customer, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	out, err := scanCustomer(r.db.QueryRow(ctx,
-		`UPDATE customers SET name = $2,
+		`WITH u AS (
+		     UPDATE customers SET name = $2,
 		        email = CASE WHEN $3::text IS NULL AND password_hash IS NOT NULL THEN email ELSE $3 END,
 		        phone = $4, updated_at = now()
-		 WHERE id = $1 RETURNING `+customerColumns,
+		     WHERE id = $1 RETURNING `+customerColumns+`),
+		 o AS (`+saveEditSQL("customer")+`)
+		 SELECT `+customerColumns+` FROM u`,
 		c.ID, c.Name, c.Email, c.Phone))
 	if err != nil {
 		return model.Customer{}, fmt.Errorf("update customer %d: %w", c.ID, mapErr(err))

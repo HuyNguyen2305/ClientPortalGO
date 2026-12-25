@@ -72,7 +72,7 @@ func run(log *slog.Logger) error {
 			return err
 		}
 		defer rjPool.Close()
-		rj = recurringjob.New(rjPool, pool, cfg.Hours.Loc, cfg.QueryTimeout)
+		rj = recurringjob.New(rjPool, pool, cfg.Hours.Loc, cfg.QueryTimeout).WithAPI(cfg.RecurringJobAPIURL, cfg.RecurringJobSchema, cfg.RecurringJobAPIKey)
 	}
 
 	gin.SetMode(gin.ReleaseMode)
@@ -86,8 +86,11 @@ func run(log *slog.Logger) error {
 	}
 
 	// Places each recurring job as its date comes due; safe beside other instances (rows are locked).
+	jobs := app.NewBookings(pool, cfg, mailer)
+	if rj != nil {
+		jobs.WithRecurringJob(rj).WithStaffSchedule(rj)
+	}
 	go func() {
-		jobs := app.NewBookings(pool, cfg, mailer)
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
 		for {
@@ -101,6 +104,27 @@ func run(log *slog.Logger) error {
 			}
 		}
 	}()
+
+	// Retries what did not reach RecurringJob_Go and learns which visits staff moved there. Its own goroutine, so a slow RecurringJob cannot hold up the jobs above.
+	if rj != nil {
+		go func() {
+			tick := time.NewTicker(time.Minute)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					if err := jobs.RetrySyncs(ctx); err != nil && ctx.Err() == nil {
+						log.Error("recurringjob retries", "err", err)
+					}
+					if err := jobs.FollowMoves(ctx); err != nil && ctx.Err() == nil {
+						log.Error("recurringjob moves", "err", err)
+					}
+				}
+			}
+		}()
+	}
 
 	errCh := make(chan error, 1)
 	go func() {

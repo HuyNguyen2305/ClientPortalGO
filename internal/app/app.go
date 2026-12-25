@@ -25,13 +25,15 @@ func New(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger, gw service.Pay
 	locations := repository.NewLocations(pool, queryTimeout)
 	documents := docRepo{repository.NewBillingDocuments(pool, queryTimeout)}
 	services := repository.NewServices(pool, queryTimeout)
-	invoices := service.NewBillingDocumentService(documents, locations, businessNow(cfg))
+	invoices := service.NewBillingDocumentService(documents, locations, businessNow(cfg)).WithTax(cfg.TaxRate)
 	bookings := NewBookings(pool, cfg, mailer)
+	catalog := service.NewCatalog(services)
 	// A nil client stays a nil interface, so the services and routes see "not connected".
 	var visits service.VisitLister
 	if rj != nil {
 		invoices.WithRecurringJob(rj)
-		bookings.WithRecurringJob(rj)
+		bookings.WithRecurringJob(rj).WithStaffSchedule(rj)
+		catalog.WithRecurringJob(rj)
 		visits = rj
 	}
 	var paymentMethods *service.PaymentMethodService
@@ -52,7 +54,7 @@ func New(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger, gw service.Pay
 		Auth:           service.NewAuthService(repository.NewAuth(pool, queryTimeout), mailer, cfg.ResetURLBase, cfg.SessionTTL, time.Now),
 		Locations:      service.NewLocationService(locations),
 		Documents:      invoices,
-		Catalog:        service.NewCatalog(services),
+		Catalog:        catalog,
 		Bookings:       bookings,
 		Visits:         visits,
 		PaymentMethods: paymentMethods,
@@ -67,12 +69,12 @@ func businessNow(cfg config.Config) func() time.Time {
 	return func() time.Time { return time.Now().In(cfg.Hours.Loc) }
 }
 
-// NewBookings returns the booking service; main also runs its GenerateDue on a timer. mailer announces
+// NewBookings returns the booking service; main also runs its GenerateDue and RetrySyncs on timers. mailer announces
 // recurring jobs that could not be placed.
 func NewBookings(pool *pgxpool.Pool, cfg config.Config, mailer service.Mailer) *service.BookingService {
 	q := cfg.QueryTimeout
 	return service.NewBookingService(docRepo{repository.NewBillingDocuments(pool, q)}, repository.NewLocations(pool, q),
-		repository.NewServices(pool, q), repository.NewCustomers(pool, q), mailer, cfg.Hours, cfg.MaxLiveBookings, businessNow(cfg))
+		repository.NewServices(pool, q), repository.NewCustomers(pool, q), mailer, cfg.Hours, cfg.MaxLiveBookings, businessNow(cfg)).WithTax(cfg.TaxRate)
 }
 
 // docRepo adapts the repository's WithTx to the service interface, so the repository

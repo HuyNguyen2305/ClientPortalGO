@@ -291,6 +291,7 @@ func TestRefundPaymentMirrorsToRecurringJobOnlyWhenNothingIsLeftPaid(t *testing.
 			f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentInvoice, int64(9)).Return(tt.invoice, nil)
 			f.docs.EXPECT().MarkPaymentRefunded(mock.Anything, int64(7), int64(9), int64(5000), tt.wantStatus).Return(nil)
 			if tt.mirrors {
+				expectSync(f.docs, model.SyncInvoiceRefunded, 9, true)
 				sync.EXPECT().InvoiceRefunded(mock.Anything, int64(9)).Return(nil).Once()
 			}
 			require.NoError(t, f.svc.RefundPayment(context.Background(), "pi_1", 5000))
@@ -305,6 +306,7 @@ func TestRefundPaymentMirrorsToRecurringJobOnlyWhenNothingIsLeftPaid(t *testing.
 		f.docs.EXPECT().GetForUpdate(mock.Anything, custID, model.ParentInvoice, int64(9)).
 			Return(model.BillingDocument{ID: 9, Status: model.StatusPaid, TotalCents: 5000, AmountPaidCents: 5000}, nil)
 		f.docs.EXPECT().MarkPaymentRefunded(mock.Anything, int64(7), int64(9), int64(5000), model.StatusOpen).Return(nil)
+		expectSync(f.docs, model.SyncInvoiceRefunded, 9, false)
 		sync.EXPECT().InvoiceRefunded(mock.Anything, int64(9)).Return(errors.New("recurringjob down"))
 		require.NoError(t, f.svc.RefundPayment(context.Background(), "pi_1", 5000))
 	})

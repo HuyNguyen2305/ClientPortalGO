@@ -62,6 +62,20 @@ func (r Recurrence) Days(first, last time.Time) []time.Time {
 	}
 }
 
+// Next returns the first date after `after` that the rule gives a series starting at first, whatever its end rule says;
+// ok is false when there is none before year 10000.
+func (r Recurrence) Next(first, after time.Time) (next time.Time, ok bool) {
+	for k := 0; ; k++ {
+		d, ok := r.nth(first, k*max(r.Every, 1))
+		if d.Year() > 9999 {
+			return time.Time{}, false
+		}
+		if ok && d.After(after) {
+			return d, true
+		}
+	}
+}
+
 // nth is the date `steps` periods after first. ok is false when that period has no such date; d
 // still moves forward then, so the caller's loop ends.
 func (r Recurrence) nth(first time.Time, steps int) (d time.Time, ok bool) {

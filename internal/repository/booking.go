@@ -15,7 +15,7 @@ import (
 // as its estimate (created together, cancelled when the estimate is declined).
 
 const bookingSelect = `
-SELECT b.id, b.customer_id, b.starts_at, b.ends_at, b.cancelled_at, b.series_id,
+SELECT b.id, b.customer_id, b.starts_at, b.ends_at, b.cancelled_at, b.series_id, b.moved_starts_at,
        w.id, w.status, w.started_at, w.completed_at, w.notes,
        s.id, s.name, s.duration_minutes, s.price_cents, s.created_at, s.updated_at,
        l.id, l.customer_id, l.street, l.city, l.state, l.postal_code, l.created_at, l.updated_at,
@@ -30,7 +30,7 @@ func scanBooking(row pgx.Row) (model.Booking, error) {
 	var b model.Booking
 	var status, work string
 	s, l, d := &b.Service, &b.Location, &b.Estimate
-	err := row.Scan(&b.ID, &b.CustomerID, &b.StartsAt, &b.EndsAt, &b.CancelledAt, &b.SeriesID,
+	err := row.Scan(&b.ID, &b.CustomerID, &b.StartsAt, &b.EndsAt, &b.CancelledAt, &b.SeriesID, &b.MovedStartsAt,
 		&b.WorkOrderID, &work, &b.StartedAt, &b.CompletedAt, &b.Notes,
 		&s.ID, &s.Name, &s.DurationMinutes, &s.PriceCents, &s.CreatedAt, &s.UpdatedAt,
 		&l.ID, &l.CustomerID, &l.Street, &l.City, &l.State, &l.PostalCode, &l.CreatedAt, &l.UpdatedAt,
@@ -68,18 +68,26 @@ func (r *BillingDocuments) AdvanceWork(ctx context.Context, id int64, from, to m
 }
 
 // CreateBooking inserts a booking and its work order in one statement. Overlapping a live
-// booking violates bookings_no_overlap, which mapErr turns into ErrConflict.
+// booking is ErrConflict: bookings_no_overlap refuses it for a visit at its booked time, the statement for a moved one.
+// A booking that is itself moved is taken as staff placed it.
 func (r *BillingDocuments) CreateBooking(ctx context.Context, b model.Booking) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	var id int64
 	err := r.db.QueryRow(ctx,
 		`WITH bk AS (
-		     INSERT INTO bookings (customer_id, location_id, service_id, estimate_id, starts_at, ends_at, series_id)
-		     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, customer_id, service_id)
+		     INSERT INTO bookings (customer_id, location_id, service_id, estimate_id, starts_at, ends_at, series_id, moved_starts_at)
+		     SELECT $1, $2, $3, $4, $5, $6, $7, $8::timestamptz
+		     WHERE $8::timestamptz IS NOT NULL OR NOT EXISTS (
+		         SELECT 1 FROM bookings m WHERE m.cancelled_at IS NULL AND m.moved_starts_at IS NOT NULL
+		            AND m.moved_starts_at < $6 AND m.moved_starts_at + (m.ends_at - m.starts_at) > $5)
+		     RETURNING id, customer_id, service_id)
 		 INSERT INTO work_orders (booking_id, customer_id, service_id)
 		 SELECT id, customer_id, service_id FROM bk RETURNING booking_id`,
-		b.CustomerID, b.Location.ID, b.Service.ID, b.Estimate.ID, b.StartsAt, b.EndsAt, b.SeriesID).Scan(&id)
+		b.CustomerID, b.Location.ID, b.Service.ID, b.Estimate.ID, b.StartsAt, b.EndsAt, b.SeriesID, b.MovedStartsAt).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("insert booking: %w", errSlotTaken)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("insert booking: %w", mapErr(err))
 	}
@@ -133,7 +141,8 @@ func (r *BillingDocuments) CountUpcomingSingles(ctx context.Context, customerID 
 	var n int
 	if err := r.db.QueryRow(ctx,
 		`SELECT count(*) FROM bookings
-		 WHERE customer_id = $1 AND series_id IS NULL AND cancelled_at IS NULL AND ends_at > $2`,
+		 WHERE customer_id = $1 AND series_id IS NULL AND cancelled_at IS NULL
+		   AND COALESCE(moved_starts_at + (ends_at - starts_at), ends_at) > $2`,
 		customerID, now).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count upcoming bookings: %w", err)
 	}
@@ -168,12 +177,14 @@ func (r *BillingDocuments) EndSeries(ctx context.Context, customerID, id int64) 
 	return nil
 }
 
-// ListDueSeries returns the ids of running series with dates after their cursor up to `through`.
+// ListDueSeries returns the ids of running series with dates after their cursor up to `through`, and of those whose
+// service was deleted or got a new repeat rule, which are due to end or to be split.
 func (r *BillingDocuments) ListDueSeries(ctx context.Context, through time.Time) ([]int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	rows, err := r.db.Query(ctx,
-		`SELECT id FROM booking_series WHERE ended_at IS NULL AND generated_through < $1 ORDER BY id`, through)
+		`SELECT id FROM booking_series WHERE ended_at IS NULL
+		   AND (generated_through < $1 OR replaced_rule IS NOT NULL OR service_id IN (SELECT id FROM services WHERE status = 'deleted')) ORDER BY id`, through)
 	if err != nil {
 		return nil, fmt.Errorf("list due series: %w", err)
 	}
@@ -191,13 +202,78 @@ func (r *BillingDocuments) LockSeries(ctx context.Context, id int64) (model.Seri
 	defer cancel()
 	var s model.SeriesRun
 	err := r.db.QueryRow(ctx,
-		`SELECT id, service_id, customer_id, location_id, first_starts_at, generated_through
+		`SELECT id, service_id, customer_id, location_id, first_starts_at, generated_through,
+		        replaced_rule IS NOT NULL, prior_visits
 		 FROM booking_series WHERE id = $1 AND ended_at IS NULL FOR UPDATE SKIP LOCKED`, id).
-		Scan(&s.ID, &s.ServiceID, &s.CustomerID, &s.LocationID, &s.FirstStart, &s.GeneratedThrough)
+		Scan(&s.ID, &s.ServiceID, &s.CustomerID, &s.LocationID, &s.FirstStart, &s.GeneratedThrough, &s.RuleChanged, &s.PriorVisits)
 	if err != nil {
 		return model.SeriesRun{}, fmt.Errorf("lock series %d: %w", id, mapErr(err))
 	}
 	return s, nil
+}
+
+// CountSeriesVisits counts the visits placed for the series, cancelled ones included.
+func (r *BillingDocuments) CountSeriesVisits(ctx context.Context, id int64) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var n int
+	if err := r.db.QueryRow(ctx, `SELECT count(*) FROM bookings WHERE series_id = $1`, id).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count visits of series %d: %w", id, err)
+	}
+	return n, nil
+}
+
+// KeepSeriesRule clears the mark of a changed rule on a series that needs no split.
+func (r *BillingDocuments) KeepSeriesRule(ctx context.Context, id int64) error {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	if _, err := r.db.Exec(ctx, `UPDATE booking_series SET replaced_rule = NULL WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("keep rule of series %d: %w", id, err)
+	}
+	return nil
+}
+
+// SplitSeries moves the series' placed visits, with their RecurringJob job and saved steps, to a new series that has
+// ended and keeps the old rule, and returns that one's id. The series itself, so its customer's number for it, goes on
+// from nextStart with priorVisits behind it. It is ErrConflict while a step of the series may be running: a try is
+// far shorter than a minute. Call it inside WithTx after LockSeries.
+func (r *BillingDocuments) SplitSeries(ctx context.Context, id int64, nextStart time.Time, priorVisits int) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var old int64
+	if err := r.db.QueryRow(ctx,
+		`INSERT INTO booking_series (customer_id, location_id, service_id, first_starts_at, generated_through, ended_at, replaced_rule, prior_visits, created_at)
+		 SELECT customer_id, location_id, service_id, first_starts_at, generated_through, now(), replaced_rule, prior_visits, created_at
+		 FROM booking_series WHERE id = $1 RETURNING id`, id).Scan(&old); err != nil {
+		return 0, fmt.Errorf("split series %d: %w", id, mapErr(err))
+	}
+	// The bookings first: this waits for a cancel in progress, whose step is then there to be moved below.
+	if _, err := r.db.Exec(ctx, `UPDATE bookings SET series_id = $2 WHERE series_id = $1`, id, old); err != nil {
+		return 0, fmt.Errorf("split series %d: %w", id, mapErr(err))
+	}
+	var running bool
+	if err := r.db.QueryRow(ctx,
+		`WITH moved AS (
+		     UPDATE recurringjob_outbox SET
+		         local_id = CASE WHEN stream = 'series:' || $1::bigint THEN $2 ELSE local_id END,
+		         stream = CASE WHEN stream = 'series:' || $1::bigint THEN 'series:' || $2::bigint ELSE stream END,
+		         gate = CASE WHEN gate = 'series:' || $1::bigint THEN 'series:' || $2::bigint ELSE gate END
+		     WHERE stream = 'series:' || $1::bigint OR gate = 'series:' || $1::bigint RETURNING stream, claimed_at)
+		 SELECT EXISTS (SELECT 1 FROM moved WHERE stream = 'series:' || $2::bigint AND claimed_at > now() - interval '1 minute')`,
+		id, old).Scan(&running); err != nil {
+		return 0, fmt.Errorf("split series %d: %w", id, mapErr(err))
+	}
+	if running {
+		return 0, fmt.Errorf("split series %d: %w: a RecurringJob step is running", id, model.ErrConflict)
+	}
+	if _, err := r.db.Exec(ctx, `UPDATE recurringjob_links SET local_id = $2 WHERE kind = 'series' AND local_id = $1`, id, old); err != nil {
+		return 0, fmt.Errorf("split series %d: %w", id, mapErr(err))
+	}
+	if _, err := r.db.Exec(ctx, `UPDATE booking_series SET first_starts_at = $2, prior_visits = $3, replaced_rule = NULL WHERE id = $1`,
+		id, nextStart, priorVisits); err != nil {
+		return 0, fmt.Errorf("split series %d: %w", id, mapErr(err))
+	}
+	return old, nil
 }
 
 // AdvanceSeries moves the series cursor to `through`, and ends the series when done.
@@ -278,14 +354,18 @@ func (r *BillingDocuments) HasConvertedInvoice(ctx context.Context, estimateID i
 	return found, nil
 }
 
-// BusyIntervals returns every live booking overlapping [from, to), whoever booked it.
-// The range test matches bookings_no_overlap, so its GiST index serves the query.
+// BusyIntervals returns every live booking overlapping [from, to), whoever booked it, a moved one at its new time.
+// The first range test matches bookings_no_overlap, so its GiST index serves the query.
 func (r *BillingDocuments) BusyIntervals(ctx context.Context, from, to time.Time) ([]model.Interval, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	rows, err := r.db.Query(ctx,
 		`SELECT starts_at, ends_at FROM bookings
-		 WHERE cancelled_at IS NULL AND tstzrange(starts_at, ends_at) && tstzrange($1, $2)`, from, to)
+		 WHERE cancelled_at IS NULL AND moved_starts_at IS NULL AND tstzrange(starts_at, ends_at) && tstzrange($1, $2)
+		 UNION ALL
+		 SELECT moved_starts_at, moved_starts_at + (ends_at - starts_at) FROM bookings
+		 WHERE cancelled_at IS NULL AND moved_starts_at IS NOT NULL
+		   AND moved_starts_at < $2 AND moved_starts_at + (ends_at - starts_at) > $1`, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("busy intervals: %w", err)
 	}
@@ -311,6 +391,36 @@ func (r *BillingDocuments) GetBooking(ctx context.Context, customerID, id int64)
 	return b, nil
 }
 
+// MoveBooking records the start of a live booking's visit on the day staff moved it to, and returns its customer and
+// service name. It is ErrNotFound when the booking was cancelled or already has that start.
+func (r *BillingDocuments) MoveBooking(ctx context.Context, id int64, startsAt time.Time) (customerID int64, service string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	if err := r.db.QueryRow(ctx,
+		`UPDATE bookings b SET moved_starts_at = $2, updated_at = now() FROM services s
+		 WHERE b.id = $1 AND s.id = b.service_id AND b.cancelled_at IS NULL AND b.moved_starts_at IS DISTINCT FROM $2
+		 RETURNING b.customer_id, s.name`, id, startsAt).Scan(&customerID, &service); err != nil {
+		return 0, "", fmt.Errorf("move booking %d: %w", id, mapErr(err))
+	}
+	return customerID, service, nil
+}
+
+// ClashWith returns the id of another live booking whose visit overlaps the one of booking id, 0 when there is none.
+func (r *BillingDocuments) ClashWith(ctx context.Context, id int64) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	var other int64
+	if err := r.db.QueryRow(ctx,
+		`WITH me AS (SELECT COALESCE(moved_starts_at, starts_at) AS s, ends_at - starts_at AS len FROM bookings WHERE id = $1)
+		 SELECT COALESCE(min(b.id), 0) FROM bookings b, me
+		 WHERE b.id <> $1 AND b.cancelled_at IS NULL
+		   AND COALESCE(b.moved_starts_at, b.starts_at) < me.s + me.len
+		   AND COALESCE(b.moved_starts_at, b.starts_at) + (b.ends_at - b.starts_at) > me.s`, id).Scan(&other); err != nil {
+		return 0, fmt.Errorf("clash with booking %d: %w", id, err)
+	}
+	return other, nil
+}
+
 // ListWorkOrders returns the customer's work orders newest first, cancelled bookings included, as
 // bookings carrying their work order. A "cancelled" status means the booking is cancelled; the
 // others exclude cancelled bookings.
@@ -334,13 +444,14 @@ func (r *BillingDocuments) ListWorkOrders(ctx context.Context, f model.WorkFilte
 	return out, nil
 }
 
-// ListUpcoming returns the customer's live bookings that end after now, soonest first.
+// ListUpcoming returns the customer's live bookings that end after now, soonest first, moved ones by their new day.
 func (r *BillingDocuments) ListUpcoming(ctx context.Context, customerID int64, now time.Time) ([]model.Booking, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	rows, err := r.db.Query(ctx, bookingSelect+`
-		WHERE b.customer_id = $1 AND b.cancelled_at IS NULL AND b.ends_at > $2
-		ORDER BY b.starts_at`, customerID, now)
+		WHERE b.customer_id = $1 AND b.cancelled_at IS NULL
+		  AND COALESCE(b.moved_starts_at + (b.ends_at - b.starts_at), b.ends_at) > $2
+		ORDER BY COALESCE(b.moved_starts_at, b.starts_at)`, customerID, now)
 	if err != nil {
 		return nil, fmt.Errorf("list bookings: %w", err)
 	}

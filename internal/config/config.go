@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -38,6 +39,11 @@ type Config struct {
 	// its tenant schema, and the one schema to write to. Empty leaves the sync off.
 	RecurringJobURL    string
 	RecurringJobSchema string
+	// RecurringJobAPIURL is RecurringJob_Go's HTTP API, asked for the times staff jobs hold, without a trailing slash.
+	// Empty: the portal goes by its own bookings only.
+	RecurringJobAPIURL string
+	// RecurringJobAPIKey is the portal's key for that API; required with RecurringJobAPIURL.
+	RecurringJobAPIKey string
 	// ResetURLBase is the front-end page a reset email links to; the token is appended as ?token=.
 	ResetURLBase string
 	// AppEnv is "production" or anything else; production refuses to start without a mail provider.
@@ -47,6 +53,8 @@ type Config struct {
 	Hours          model.Hours
 	// MaxLiveBookings is how many upcoming bookings one customer may hold.
 	MaxLiveBookings int
+	// TaxRate is the sales tax added to every new estimate and invoice, from TAX_RATE; zero adds none.
+	TaxRate model.TaxRate
 }
 
 // schemaName is the pattern RecurringJob_Go accepts for a tenant schema.
@@ -81,6 +89,8 @@ func Load() (Config, error) {
 		StripeCurrency:      strings.ToLower(strings.TrimSpace(os.Getenv("STRIPE_CURRENCY"))),
 		RecurringJobURL:     os.Getenv("RECURRINGJOB_DATABASE_URL"),
 		RecurringJobSchema:  os.Getenv("RECURRINGJOB_SCHEMA"),
+		RecurringJobAPIURL:  strings.TrimRight(os.Getenv("RECURRINGJOB_API_URL"), "/"),
+		RecurringJobAPIKey:  strings.TrimSpace(os.Getenv("RECURRINGJOB_API_KEY")),
 		ResetURLBase:        envOr("RESET_URL_BASE", "http://localhost:3000/reset-password"),
 		AppEnv:              os.Getenv("APP_ENV"),
 	}
@@ -148,6 +158,17 @@ func Load() (Config, error) {
 	if cfg.RecurringJobURL != "" && !schemaName.MatchString(cfg.RecurringJobSchema) {
 		return Config{}, errors.New("RECURRINGJOB_SCHEMA must be a lowercase schema name when RECURRINGJOB_DATABASE_URL is set")
 	}
+	if v := cfg.RecurringJobAPIURL; v != "" {
+		if u, err := url.Parse(v); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return Config{}, errors.New("RECURRINGJOB_API_URL must be an http or https address")
+		}
+		if cfg.RecurringJobURL == "" {
+			return Config{}, errors.New("RECURRINGJOB_DATABASE_URL is required when RECURRINGJOB_API_URL is set")
+		}
+		if cfg.RecurringJobAPIKey == "" {
+			return Config{}, errors.New("RECURRINGJOB_API_KEY is required when RECURRINGJOB_API_URL is set")
+		}
+	}
 	if v := os.Getenv("SESSION_TTL"); v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d <= 0 {
@@ -162,6 +183,9 @@ func Load() (Config, error) {
 	cfg.Hours = hours
 	if cfg.MaxLiveBookings, err = positiveInt("BOOKING_MAX_LIVE", "3"); err != nil {
 		return Config{}, err
+	}
+	if cfg.TaxRate, err = model.ParseTaxRate(envOr("TAX_RATE", "0")); err != nil {
+		return Config{}, fmt.Errorf("TAX_RATE: %w", err)
 	}
 	return cfg, nil
 }

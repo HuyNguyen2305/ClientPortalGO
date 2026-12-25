@@ -56,6 +56,7 @@ type DocumentResponse struct {
 	Location        LocationResponse `json:"location"`
 	Items           []ItemResponse   `json:"items,omitempty"`
 	SubtotalCents   int64            `json:"subtotal_cents"`
+	TaxCents        int64            `json:"tax_cents"`
 	TotalCents      int64            `json:"total_cents"`
 	AmountPaidCents *int64           `json:"amount_paid_cents,omitempty"`
 	BalanceDueCents *int64           `json:"balance_due_cents,omitempty"`
@@ -64,14 +65,14 @@ type DocumentResponse struct {
 // FromDocument maps a domain document to its response.
 func FromDocument(d model.BillingDocument, withItems bool) DocumentResponse {
 	out := DocumentResponse{
-		ID:           d.ID,
-		Number:       d.Number,
-		Status:       string(d.Status),
-		Title:        d.Title,
-		DocumentDate: d.DocumentDate.Format(time.DateOnly),
-		Location:     FromLocation(d.Location),
-		// shortcut: subtotal equals total until tax or discounts exist; split them when they do.
-		SubtotalCents: d.TotalCents,
+		ID:            d.ID,
+		Number:        d.Number,
+		Status:        string(d.Status),
+		Title:         d.Title,
+		DocumentDate:  d.DocumentDate.Format(time.DateOnly),
+		Location:      FromLocation(d.Location),
+		SubtotalCents: d.TotalCents - d.TaxCents,
+		TaxCents:      d.TaxCents,
 		TotalCents:    d.TotalCents,
 	}
 	if withItems {

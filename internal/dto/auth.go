@@ -9,7 +9,7 @@ import (
 // RegisterRequest is the body for creating an account. The password length is checked in the service, in bytes.
 type RegisterRequest struct {
 	Name     string  `json:"name" binding:"required,max=200"`
-	Email    string  `json:"email" binding:"required,email,max=320"`
+	Email    string  `json:"email" binding:"required,email,max=255"`
 	Phone    *string `json:"phone" binding:"omitempty,max=50"`
 	Password string  `json:"password" binding:"required"`
 }

@@ -70,7 +70,7 @@ One customer's recurring booking of a template: `customer_id`, `location_id`, `s
 Migration 000015 moved the work-order state (`status`, `started_at`, `completed_at`, `notes`) off
 `bookings` into `work_orders`; see Work orders.
 
-Constraint `bookings_no_overlap`:
+Constraint `bookings_no_overlap` (since migration 000029 it leaves out visits staff moved):
 `EXCLUDE USING gist (tstzrange(starts_at, ends_at) WITH &&) WHERE (cancelled_at IS NULL)`.
 The ranges are half-open, so touching visits (09:00–09:30 and 09:30–10:00) are allowed. Two
 concurrent overlapping bookings: the database accepts exactly one. No extension is needed.
@@ -114,9 +114,9 @@ Config (all optional, with defaults):
   before the chosen date; 409 if the customer already has a running series of that service.
 - A ticker (`BookingService.GenerateDue`) places each job as it comes within `JOB_LEAD_HOURS`: an
   estimate, a booking and its work order, the same as a single booking, then moves
-  `generated_through`. A date whose slot is taken, or already past, is skipped and logged; for a taken slot the customer is also emailed (when they have an address), once per run, with no retry.
-- A series ends on `DELETE /booking-series/:id` (204), when its template is deleted, or when its
-  rule runs out. Jobs already placed stay; cancel them one by one.
+  `generated_through`. A date whose slot is taken, or already past, is skipped and logged; for a taken slot the customer is also emailed (when they have an address), once per run. The email is saved in `email_outbox` (migration 000027) with the skip and retried by the job run for 3 days.
+- A series ends on `DELETE /booking-series/:id` (204), when its template is deleted (within a
+  minute, and RecurringJob is told), or when its rule runs out. Jobs already placed stay; cancel them one by one.
 
 ## 3. API
 
@@ -342,28 +342,58 @@ the services as `RecurringJobSync` and `VisitLister`; without the URL both are n
 
 - **Direct table writes, idempotent steps.** The two databases share no transaction, so each call is its own step.
   Migration 000020 adds `recurringjob_links` (`kind`, `local_id`, `remote_id` uuid) to map a portal customer,
-  location, service, booking or series to its RecurringJob row; `ensure` creates the row and the link on first use.
+  location, service, booking or series to its RecurringJob row; `ensure` saves the link with a new id first, then
+  inserts the row under that id unless it exists, so a repeated step never makes a second row.
 - **What is mirrored:** a booking becomes an unconfirmed job (`BookingCreated`); a recurring series becomes one job
-  whose recurrence repeats it, and its bookings are that job's visits (`SeriesCreated`, `SeriesEnded`); a declined
+  whose recurrence repeats it, and its bookings are that job's visits (`SeriesCreated`, `SeriesEnded`, which also
+  cancels the first visit of a series that ends before it); a recurring visit skipped because its time was taken is
+  cancelled there too (`VisitSkipped`), but one skipped because its time had passed is not, as staff may have done it; a declined
   or cancelled estimate cancels the visit's occurrence, unpaid invoices and unfinished work orders
   (`EstimateCancelled`); a fully paid portal invoice marks the matching sent RecurringJob invoice paid
-  (`InvoicePaid`, a no-op when there is none).
-- **Best effort.** A sync step runs after the portal transaction commits; a failure is logged and never fails the
-  portal action. shortcut: no retry or outbox; add an outbox table if the two sides drift apart.
+  (`InvoicePaid`, retried until staff have sent it).
+- **Edits.** The customer, location and service rows are copied at first use. Editing one that has a copy saves a
+  `customer_updated`, `location_updated` or `service_updated` step (migration 000024) in the edit's own statement, and
+  the timer overwrites the copy's name, email and phone, address, or service name. The portal wins over changes staff
+  made there. The portal's length limits match RecurringJob's columns (postal code 20, city and state 100, email 255).
+- **A new repeat rule on running series.** RecurringJob works out past visits from the rule too, and an open past visit
+  locks the later ones, so the rule of a job that has begun is never replaced. The service edit marks its running series
+  (`booking_series.replaced_rule`, migration 000025) and `GenerateDue` splits each one: the placed visits and their job
+  move to an ended series with the old rule, and the series keeps its id and goes on from its next visit with a new job.
+  Placed visits count toward "ends after N" (`prior_visits`). A series with nothing placed yet gets the new rule on
+  its job (`series_rule_changed`); an edit of only the length or end changes just those there (`series_updated`). An edit is a 409 when a running series cannot follow it: the
+  service stops repeating, or RecurringJob cannot repeat it exactly.
+- **Outbox.** Each step is saved in `recurringjob_outbox` (migration 000023) in the portal change's own transaction and
+  runs right after the commit; a failure never fails the portal action. `RetrySyncs`, on a one-minute timer, retries
+  what is left after 1, 2, 4 ... then every 60 minutes, and never gives up. Claiming a step books its next try first, so
+  a crash only delays it. A real failure older than a day is logged as an error; waiting for staff stays a warning.
+- **Order.** Steps of one stream run in order: booking (create, cancel), series (create, skip, end), invoice (paid,
+  refunded). A step also waits until its booking's or series' job is created. A payment that waits for staff holds up
+  neither a cancel nor the end of a series. A refund makes a waiting payment drop out, and paying again makes a
+  waiting refund drop out: each step reads the portal invoice's current status.
+- **Visits staff move.** Rescheduling a visit in RecurringJob marks its day `rescheduled` and opens the new day. Cancel,
+  paid and refunded steps follow it there (`VisitSkipped` does not: the new day does not have the taken time). On the
+  same one-minute timer `FollowMoves` stores the new start in `bookings.moved_starts_at` (migration 000028) and saves an
+  email to the customer. `starts_at` stays as booked, since it matches the visit to RecurringJob. Bookings show the new
+  day, with the booked date in `moved_from`; the upcoming list, the booking limit, the cancel check and
+  the free times use the new day. `bookings_no_overlap` leaves moved visits out (migration 000029), and a booking is
+  refused at the time a moved one holds. A recurring visit whose time is taken when it is placed, but which staff had
+  already moved, is booked on its new day (`MovedDay`). Limits: a move is known up to a minute later, and staff can move
+  a visit onto a taken time, which is logged.
 - **`GET /visits`** (customer session; route exists only when connected) lists the customer's jobs from
   RecurringJob, newest first, in the usual `{"data": [...]}` envelope but with no `next_cursor`. shortcut: the
   newest 100 jobs, and a recurring job shows only its first date; expand occurrences and add a cursor when the
   portal needs a calendar.
+- **Jobs staff make in RecurringJob hold their times** when `RECURRINGJOB_API_URL` is set. Free times, booking and
+  placing a series' visits ask its `GET /visits` (`StaffVisits`) and leave out the portal's own jobs. It is asked over
+  HTTP so the repeat rules are not copied here. When it cannot answer, the portal logs a warning and goes by its own
+  bookings. The portal sends its own `visits` key (`RECURRINGJOB_API_KEY`), which opens nothing else there. Limit: staff can still make a job on a time the
+  portal booked, or at the same moment as a booking.
 - **Series it cannot repeat exactly are refused when booked** (`RecurringJobSync.CheckSeries`, a 400): a monthly
   series on day 29-31 and a yearly one on 29 February, which RecurringJob clamps and the portal skips.
 - **Known limits:**
-  - Two first uses of a portal row that race both create a RecurringJob row; the link keeps one and both callers
-    use it, so jobs stay together, but the other row is left behind. A failure between creating a row and writing
-    its link does the same. Add an advisory lock or an outbox if staff ever trip over the leftovers.
-  - A payment made while the RecurringJob invoice is still a draft is only logged, never replayed.
-  - The RecurringJob customer, location and service rows are copied once, at first use; a later edit of the portal
-    row is not sent. Likewise a series' rule is copied at booking, so editing the service's repeat afterwards
-    changes the portal's jobs but not RecurringJob's rule.
+  - A clash is found only when the visit is placed (`JOB_LEAD_HOURS` ahead); until then RecurringJob shows both jobs.
+  - A payment that waited is marked paid up to an hour after staff send the RecurringJob invoice.
+  - A visit already booked shows a series' new length in RecurringJob, while the portal keeps the old one.
   - Ending a series ends its RecurringJob rule on the day of the last live booking the portal already placed, not
     on today.
 

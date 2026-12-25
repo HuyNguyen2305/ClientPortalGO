@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,10 +43,12 @@ type App struct {
 	Pool    *pgxpool.Pool
 	Gateway *FakeGateway
 	Mailer  *FakeMailer
-	Jobs    *service.BookingService // its GenerateDue is what the ticker in main calls
+	Jobs    *service.BookingService // its GenerateDue and RetrySyncs are what the tickers in main call
 	// RJ is the RecurringJob_Go tenant schema (named RJSchema) inside the same throwaway database; nil unless
 	// the app came from NewWithRecurringJob.
 	RJ *pgxpool.Pool
+	// RJAPI answers for RecurringJob_Go's HTTP API; while nil, staff have no visits.
+	RJAPI atomic.Pointer[http.HandlerFunc]
 }
 
 // WebhookSecret is the Stripe signing secret the test API runs with.
@@ -65,6 +68,9 @@ func (a *App) SignedWebhook(t *testing.T, secret string, ts time.Time, body stri
 	return rec
 }
 
+// RJAPIKey is the key the test portal sends to RecurringJob_Go's API.
+const RJAPIKey = "test-visits-key"
+
 // RJSchema is the RecurringJob_Go tenant schema NewWithRecurringJob creates.
 const RJSchema = "rj"
 
@@ -72,9 +78,15 @@ const RJSchema = "rj"
 type Mail struct{ To, Subject, Body string }
 
 // FakeMailer records emails instead of sending them.
-type FakeMailer struct{ Sent []Mail }
+type FakeMailer struct {
+	Sent []Mail
+	Err  error // makes every send fail
+}
 
 func (m *FakeMailer) Send(_ context.Context, to, subject, body string) error {
+	if m.Err != nil {
+		return m.Err
+	}
 	m.Sent = append(m.Sent, Mail{to, subject, body})
 	return nil
 }
@@ -107,18 +119,21 @@ var Hours = func() model.Hours {
 }()
 
 // New starts the API on a fresh, migrated database.
-func New(t *testing.T) *App { return build(t, "") }
+func New(t *testing.T) *App { return build(t, "", 0) }
+
+// NewWithTax is New with a sales tax rate.
+func NewWithTax(t *testing.T, rate model.TaxRate) *App { return build(t, "", rate) }
 
 // NewWithRecurringJob is New plus a RecurringJob_Go tenant schema built from the SQL files in migrationsDir (that
 // repo's migrations folder), with the sync switched on.
-func NewWithRecurringJob(t *testing.T, migrationsDir string) *App { return build(t, migrationsDir) }
+func NewWithRecurringJob(t *testing.T, migrationsDir string) *App { return build(t, migrationsDir, 0) }
 
-func build(t *testing.T, rjMigrations string) *App {
+func build(t *testing.T, rjMigrations string, tax model.TaxRate) *App {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	pool := testdb.New(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	cfg := config.Config{StripeWebhookSecret: WebhookSecret, AdminAPIKey: AdminKey, QueryTimeout: 5 * time.Second, SessionTTL: time.Hour, ResetURLBase: ResetURL, Hours: Hours, MaxLiveBookings: 3}
+	cfg := config.Config{StripeWebhookSecret: WebhookSecret, AdminAPIKey: AdminKey, QueryTimeout: 5 * time.Second, SessionTTL: time.Hour, ResetURLBase: ResetURL, Hours: Hours, MaxLiveBookings: 3, TaxRate: tax}
 	gw := &FakeGateway{Cards: map[string][]model.Card{}, Charges: map[string]int64{}}
 	mailer := &FakeMailer{}
 	a := &App{Pool: pool, Gateway: gw, Mailer: mailer, Jobs: app.NewBookings(pool, cfg, mailer)}
@@ -130,7 +145,16 @@ func build(t *testing.T, rjMigrations string) *App {
 			t.Fatalf("dial recurringjob: %v", err)
 		}
 		t.Cleanup(a.RJ.Close)
-		rj = recurringjob.New(a.RJ, pool, Hours.Loc, cfg.QueryTimeout)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if h := a.RJAPI.Load(); h != nil {
+				h.ServeHTTP(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(`{"success":true,"data":[]}`))
+		}))
+		t.Cleanup(srv.Close)
+		rj = recurringjob.New(a.RJ, pool, Hours.Loc, cfg.QueryTimeout).WithAPI(srv.URL, RJSchema, RJAPIKey)
+		a.Jobs.WithRecurringJob(rj).WithStaffSchedule(rj)
 	}
 	a.Handler = app.New(pool, cfg, log, gw, mailer, rj)
 	return a

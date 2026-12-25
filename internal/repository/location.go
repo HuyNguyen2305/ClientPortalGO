@@ -61,8 +61,11 @@ func (r *Locations) Update(ctx context.Context, l model.Location) (model.Locatio
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	out, err := scanLocation(r.db.QueryRow(ctx,
-		`UPDATE locations SET street = $3, city = $4, state = $5, postal_code = $6, updated_at = now()
-		 WHERE id = $1 AND customer_id = $2 RETURNING `+locationColumns,
+		`WITH u AS (
+		     UPDATE locations SET street = $3, city = $4, state = $5, postal_code = $6, updated_at = now()
+		     WHERE id = $1 AND customer_id = $2 RETURNING `+locationColumns+`),
+		 o AS (`+saveEditSQL("location")+`)
+		 SELECT `+locationColumns+` FROM u`,
 		l.ID, l.CustomerID, l.Street, l.City, l.State, l.PostalCode))
 	if err != nil {
 		return model.Location{}, fmt.Errorf("update location %d: %w", l.ID, mapErr(err))

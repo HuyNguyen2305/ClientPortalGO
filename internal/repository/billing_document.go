@@ -21,7 +21,7 @@ var numberSequences = map[model.ParentType]string{
 
 const documentSelect = `
 SELECT d.id, d.parent_type, d.number, d.customer_id, d.title, d.status, d.document_date,
-       d.total_cents, d.amount_paid_cents, d.converted_from_id, d.created_at, d.updated_at,
+       d.tax_cents, d.total_cents, d.amount_paid_cents, d.converted_from_id, d.created_at, d.updated_at,
        l.id, l.customer_id, l.street, l.city, l.state, l.postal_code, l.created_at, l.updated_at
 FROM billing_documents d
 JOIN locations l ON l.id = d.location_id`
@@ -43,7 +43,7 @@ func scanDocument(row pgx.Row) (model.BillingDocument, error) {
 	var pt, status string
 	l := &d.Location
 	err := row.Scan(&d.ID, &pt, &d.Number, &d.CustomerID, &d.Title, &status, &d.DocumentDate,
-		&d.TotalCents, &d.AmountPaidCents, &d.ConvertedFromID, &d.CreatedAt, &d.UpdatedAt,
+		&d.TaxCents, &d.TotalCents, &d.AmountPaidCents, &d.ConvertedFromID, &d.CreatedAt, &d.UpdatedAt,
 		&l.ID, &l.CustomerID, &l.Street, &l.City, &l.State, &l.PostalCode, &l.CreatedAt, &l.UpdatedAt)
 	d.ParentType, d.Status = model.ParentType(pt), model.Status(status)
 	return d, err
@@ -60,11 +60,11 @@ func (r *BillingDocuments) Create(ctx context.Context, d model.BillingDocument) 
 	var id int64
 	err := r.db.QueryRow(ctx,
 		`INSERT INTO billing_documents
-		   (parent_type, number, customer_id, location_id, title, status, document_date, total_cents, converted_from_id)
-		 VALUES ($1, nextval($2::regclass), $3, $4, $5, $6, $7, $8, $9)
+		   (parent_type, number, customer_id, location_id, title, status, document_date, tax_cents, total_cents, converted_from_id)
+		 VALUES ($1, nextval($2::regclass), $3, $4, $5, $6, $7, $8, $9, $10)
 		 RETURNING id`,
 		string(d.ParentType), seq, d.CustomerID, d.Location.ID, d.Title, string(d.Status),
-		d.DocumentDate, d.TotalCents, d.ConvertedFromID).Scan(&id)
+		d.DocumentDate, d.TaxCents, d.TotalCents, d.ConvertedFromID).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("insert document: %w", mapErr(err))
 	}
@@ -172,15 +172,15 @@ func (r *BillingDocuments) List(ctx context.Context, f model.DocumentFilter) ([]
 	return docs, nil
 }
 
-// Update replaces title, date, location, total and items. Call it inside WithTx.
+// Update replaces title, date, location, tax, total and items. Call it inside WithTx.
 func (r *BillingDocuments) Update(ctx context.Context, d model.BillingDocument) error {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	if _, err := r.db.Exec(ctx,
 		`UPDATE billing_documents
-		 SET location_id = $2, title = $3, document_date = $4, total_cents = $5, updated_at = now()
+		 SET location_id = $2, title = $3, document_date = $4, tax_cents = $5, total_cents = $6, updated_at = now()
 		 WHERE id = $1`,
-		d.ID, d.Location.ID, d.Title, d.DocumentDate, d.TotalCents); err != nil {
+		d.ID, d.Location.ID, d.Title, d.DocumentDate, d.TaxCents, d.TotalCents); err != nil {
 		return fmt.Errorf("update document %d: %w", d.ID, mapErr(err))
 	}
 	if _, err := r.db.Exec(ctx, `DELETE FROM billing_document_items WHERE billing_document_id = $1`, d.ID); err != nil {

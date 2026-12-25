@@ -5,9 +5,9 @@ import "clientportal/internal/model"
 // LocationRequest is the body for creating or updating a location.
 type LocationRequest struct {
 	Street     string `json:"street" binding:"required,max=200"`
-	City       string `json:"city" binding:"required,max=200"`
-	State      string `json:"state" binding:"required,max=200"`
-	PostalCode string `json:"postal_code" binding:"required,max=200"`
+	City       string `json:"city" binding:"required,max=100"`
+	State      string `json:"state" binding:"required,max=100"`
+	PostalCode string `json:"postal_code" binding:"required,max=20"`
 }
 
 // ToModel maps the request to a domain location.

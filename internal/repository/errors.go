@@ -12,6 +12,8 @@ import (
 	"clientportal/internal/model"
 )
 
+var errSlotTaken = fmt.Errorf("%w: that time slot is no longer available", model.ErrConflict)
+
 // mapErr turns driver errors into domain errors; anything else passes through unchanged.
 func mapErr(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -31,7 +33,7 @@ func mapErr(err error) error {
 		case "23505": // unique_violation
 			return fmt.Errorf("%w: record already exists", model.ErrConflict)
 		case "23P01": // exclusion_violation: only bookings_no_overlap today
-			return fmt.Errorf("%w: that time slot is no longer available", model.ErrConflict)
+			return errSlotTaken
 		}
 	}
 	return err

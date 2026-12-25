@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"clientportal/internal/app"
+	"clientportal/internal/config"
 	"clientportal/internal/dto"
 	"clientportal/internal/model"
 	"clientportal/internal/recurringjob"
@@ -218,19 +220,22 @@ func TestVisitsRouteIsOffWithoutRecurringJob(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, app.Do(t, http.MethodGet, "/api/v1/visits", c, nil).Code)
 }
 
-// Racing first uses of a customer, location and service each create a RecurringJob row, but only one link wins; every
-// job must hang off the linked rows, or the customer's visits (found through the link) go missing.
+// Racing first uses of a customer, location and service must share one RecurringJob row each, the linked one, or the
+// customer's visits (found through the link) go missing.
 func TestRacingFirstUsesShareTheLinkedRows(t *testing.T) {
 	w := newWorld(t)
 	rj := recurringjob.New(w.app.RJ, w.app.Pool, testapp.Hours.Loc, 5*time.Second)
-	svc := model.Service{ID: w.service.ID, Name: w.service.Name, DurationMinutes: 45}
-	start := time.Date(2027, 1, 12, 9, 0, 0, 0, testapp.Hours.Loc)
-	const n = 8
+	const n = 3 // the most upcoming bookings a customer may hold
+	plain := app.NewBookings(w.app.Pool, config.Config{QueryTimeout: 5 * time.Second, Hours: testapp.Hours, MaxLiveBookings: n}, w.app.Mailer)
+	ids := make([]int64, n) // booked without the sync, so nothing is linked yet
+	for i := range ids {
+		b, err := plain.Book(t.Context(), w.customer, model.BookingInput{ServiceID: w.service.ID, LocationID: w.location, Date: w.day, Time: fmt.Sprintf("%02d:00", 9+i)})
+		require.NoError(t, err)
+		ids[i] = b.ID
+	}
 	errs := make(chan error, n)
-	for i := range n {
-		go func() {
-			errs <- rj.BookingCreated(t.Context(), model.Booking{ID: int64(1001 + i), CustomerID: w.customer, Location: model.Location{ID: w.location}, Service: svc, StartsAt: start})
-		}()
+	for _, id := range ids {
+		go func() { errs <- rj.BookingCreated(t.Context(), id) }()
 	}
 	for range n {
 		require.NoError(t, <-errs)
@@ -242,6 +247,8 @@ func TestRacingFirstUsesShareTheLinkedRows(t *testing.T) {
 		return r
 	}
 	require.Equal(t, n, w.count(t, `SELECT count(*) FROM jobs`))
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM customers`))
+	assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM service_types`))
 	assert.Zero(t, w.count(t, `SELECT count(*) FROM jobs WHERE customer_id::text <> $1`, linked("customer", w.customer)))
 	assert.Zero(t, w.count(t, `SELECT count(*) FROM jobs WHERE location_id::text <> $1`, linked("location", w.location)))
 	assert.Zero(t, w.count(t, `SELECT count(*) FROM jobs WHERE service_type_id::text <> $1`, linked("service", w.service.ID)))
@@ -297,16 +304,19 @@ func warnings(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// A retry on an invoice RecurringJob already shows paid is not a problem; an invoice still in draft is, and is logged.
-func TestInvoicePaidWarnsOnlyWhenNothingWasMarkedPaid(t *testing.T) {
-	// convert books the visit's estimate into a portal invoice and returns that invoice's id.
+// A retry on an invoice RecurringJob already shows paid is done; one still in draft has to wait.
+func TestInvoicePaidWaitsOnlyWhenNothingWasMarkedPaid(t *testing.T) {
+	// convert books the visit's estimate into a paid portal invoice and returns that invoice's id.
 	convert := func(t *testing.T, w world) int64 {
 		b := w.book(t, "09:30")
 		est := fmt.Sprintf("/api/v1/estimates/%d", b.Estimate.ID)
 		require.Equal(t, http.StatusOK, w.app.Do(t, http.MethodPost, est+"/accept", w.customer, nil).Code)
 		rec := w.app.Do(t, http.MethodPost, est+"/convert", w.customer, nil)
 		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-		return testapp.Decode[dto.DocumentResponse](t, rec).ID
+		id := testapp.Decode[dto.DocumentResponse](t, rec).ID
+		_, err := w.app.Pool.Exec(t.Context(), `UPDATE billing_documents SET status = 'paid', amount_paid_cents = total_cents WHERE id = $1`, id)
+		require.NoError(t, err)
+		return id
 	}
 	// rjInvoice gives the visit's RecurringJob job an invoice in the given status.
 	rjInvoice := func(t *testing.T, w world, status string) {
@@ -317,25 +327,19 @@ func TestInvoicePaidWarnsOnlyWhenNothingWasMarkedPaid(t *testing.T) {
 	client := func(w world) *recurringjob.Client {
 		return recurringjob.New(w.app.RJ, w.app.Pool, testapp.Hours.Loc, 5*time.Second)
 	}
-	const warning = "no sent invoice to mark paid"
-
-	t.Run("a retry on a paid invoice is quiet", func(t *testing.T) {
+	t.Run("a retry on a paid invoice is done", func(t *testing.T) {
 		w := newWorld(t)
 		invoice := convert(t, w)
 		rjInvoice(t, w, "sent")
-		logs := warnings(t)
 		require.NoError(t, client(w).InvoicePaid(t.Context(), invoice))
 		require.NoError(t, client(w).InvoicePaid(t.Context(), invoice))
-		assert.NotContains(t, logs.String(), warning)
 		assert.Equal(t, 1, w.count(t, `SELECT count(*) FROM customer_documents WHERE type = 'invoice' AND status = 'paid'`))
 	})
-	t.Run("a draft invoice is logged", func(t *testing.T) {
+	t.Run("a draft invoice waits", func(t *testing.T) {
 		w := newWorld(t)
 		invoice := convert(t, w)
 		rjInvoice(t, w, "draft")
-		logs := warnings(t)
-		require.NoError(t, client(w).InvoicePaid(t.Context(), invoice))
-		assert.Contains(t, logs.String(), warning)
+		require.ErrorIs(t, client(w).InvoicePaid(t.Context(), invoice), model.ErrSyncWaiting)
 	})
 }
 

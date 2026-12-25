@@ -7,6 +7,7 @@ package mocks
 import (
 	"clientportal/internal/model"
 	"context"
+	"time"
 
 	mock "github.com/stretchr/testify/mock"
 )
@@ -243,6 +244,80 @@ func (_c *MockServiceRepository_List_Call) Return(services []model.Service, err 
 }
 
 func (_c *MockServiceRepository_List_Call) RunAndReturn(run func(ctx context.Context, status string) ([]model.Service, error)) *MockServiceRepository_List_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RuleChangeStarts provides a mock function for the type MockServiceRepository
+func (_mock *MockServiceRepository) RuleChangeStarts(ctx context.Context, id int64, rule model.Recurrence) ([]time.Time, error) {
+	ret := _mock.Called(ctx, id, rule)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RuleChangeStarts")
+	}
+
+	var r0 []time.Time
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, model.Recurrence) ([]time.Time, error)); ok {
+		return returnFunc(ctx, id, rule)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, model.Recurrence) []time.Time); ok {
+		r0 = returnFunc(ctx, id, rule)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]time.Time)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, model.Recurrence) error); ok {
+		r1 = returnFunc(ctx, id, rule)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockServiceRepository_RuleChangeStarts_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RuleChangeStarts'
+type MockServiceRepository_RuleChangeStarts_Call struct {
+	*mock.Call
+}
+
+// RuleChangeStarts is a helper method to define mock.On call
+//   - ctx context.Context
+//   - id int64
+//   - rule model.Recurrence
+func (_e *MockServiceRepository_Expecter) RuleChangeStarts(ctx any, id any, rule any) *MockServiceRepository_RuleChangeStarts_Call {
+	return &MockServiceRepository_RuleChangeStarts_Call{Call: _e.mock.On("RuleChangeStarts", ctx, id, rule)}
+}
+
+func (_c *MockServiceRepository_RuleChangeStarts_Call) Run(run func(ctx context.Context, id int64, rule model.Recurrence)) *MockServiceRepository_RuleChangeStarts_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 model.Recurrence
+		if args[2] != nil {
+			arg2 = args[2].(model.Recurrence)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockServiceRepository_RuleChangeStarts_Call) Return(times []time.Time, err error) *MockServiceRepository_RuleChangeStarts_Call {
+	_c.Call.Return(times, err)
+	return _c
+}
+
+func (_c *MockServiceRepository_RuleChangeStarts_Call) RunAndReturn(run func(ctx context.Context, id int64, rule model.Recurrence) ([]time.Time, error)) *MockServiceRepository_RuleChangeStarts_Call {
 	_c.Call.Return(run)
 	return _c
 }

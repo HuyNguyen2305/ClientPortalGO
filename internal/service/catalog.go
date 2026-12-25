@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"clientportal/internal/model"
 )
@@ -14,7 +15,10 @@ type ServiceRepository interface {
 	Get(ctx context.Context, id int64) (model.Service, error)
 	// List returns the services with the given status.
 	List(ctx context.Context, status string) ([]model.Service, error)
+	// Update also marks the service's running series for a split when its repeat rule changes.
 	Update(ctx context.Context, s model.Service) (model.Service, error)
+	// RuleChangeStarts returns the first starts of the running series that a change to rule's repeat would split.
+	RuleChangeStarts(ctx context.Context, id int64, rule model.Recurrence) ([]time.Time, error)
 	// SetStatus archives, restores or soft-deletes a service.
 	SetStatus(ctx context.Context, id int64, status string) error
 }
@@ -22,11 +26,18 @@ type ServiceRepository interface {
 // Catalog manages the services customers can book. (Named to avoid service.ServiceService.)
 type Catalog struct {
 	repo ServiceRepository
+	sync RecurringJobSync // nil when RecurringJob_Go is not connected
 }
 
 // NewCatalog returns a catalog.
 func NewCatalog(repo ServiceRepository) *Catalog {
 	return &Catalog{repo: repo}
+}
+
+// WithRecurringJob makes Update refuse a repeat rule that RecurringJob_Go cannot follow and returns the catalog.
+func (c *Catalog) WithRecurringJob(sync RecurringJobSync) *Catalog {
+	c.sync = sync
+	return c
 }
 
 func cleanService(s model.Service) (model.Service, error) {
@@ -121,11 +132,26 @@ func (c *Catalog) List(ctx context.Context, status string) ([]model.Service, err
 	return ss, nil
 }
 
-// Update replaces a service. Existing bookings keep the times they were booked with.
+// Update replaces a service. Existing bookings keep the times they were booked with; running series go on under the new
+// repeat rule, so one they cannot follow is ErrConflict.
 func (c *Catalog) Update(ctx context.Context, id int64, s model.Service) (model.Service, error) {
 	s, err := cleanService(s)
 	if err != nil {
 		return model.Service{}, err
+	}
+	starts, err := c.repo.RuleChangeStarts(ctx, id, s.Recurrence)
+	if err != nil {
+		return model.Service{}, fmt.Errorf("update service: %w", err)
+	}
+	if len(starts) > 0 && !s.Recurrence.Repeats() {
+		return model.Service{}, fmt.Errorf("%w: customers have running series of service %d, so it must keep repeating", model.ErrConflict, id)
+	}
+	if c.sync != nil {
+		for _, first := range starts {
+			if err := c.sync.CheckSeries(s, first); err != nil {
+				return model.Service{}, fmt.Errorf("%w: a customer's running series cannot follow the new repeat: %w", model.ErrConflict, err)
+			}
+		}
 	}
 	s.ID = id
 	out, err := c.repo.Update(ctx, s)
