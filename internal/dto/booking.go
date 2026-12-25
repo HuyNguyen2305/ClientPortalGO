@@ -43,21 +43,28 @@ type BookingEstimate struct {
 
 // BookingResponse is a booking as returned by the API.
 type BookingResponse struct {
-	ID        int64            `json:"id"`
-	Service   ServiceSummary   `json:"service"`
-	Location  LocationResponse `json:"location"`
-	Date      string           `json:"date"`
-	Time      string           `json:"time"`
-	StartsAt  time.Time        `json:"starts_at"`
-	EndsAt    time.Time        `json:"ends_at"`
-	Cancelled bool             `json:"cancelled"`
-	Estimate  BookingEstimate  `json:"estimate"`
-	WorkOrder WorkOrder        `json:"work_order"`
+	ID       int64            `json:"id"`
+	Service  ServiceSummary   `json:"service"`
+	Location LocationResponse `json:"location"`
+	Date     string           `json:"date"`
+	Time     string           `json:"time"`
+	StartsAt time.Time        `json:"starts_at"`
+	EndsAt   time.Time        `json:"ends_at"`
+	// MovedFrom is the booked date of a visit staff moved to another day; the other times are the new day's.
+	MovedFrom *string         `json:"moved_from"`
+	Cancelled bool            `json:"cancelled"`
+	Estimate  BookingEstimate `json:"estimate"`
+	WorkOrder WorkOrder       `json:"work_order"`
 }
 
 // FromBooking maps a booking, showing its times in the business timezone loc.
 func FromBooking(b model.Booking, loc *time.Location) BookingResponse {
-	start := b.StartsAt.In(loc)
+	start := b.VisitStart().In(loc)
+	var movedFrom *string
+	if b.MovedStartsAt != nil {
+		booked := b.StartsAt.In(loc).Format(time.DateOnly)
+		movedFrom = &booked
+	}
 	return BookingResponse{
 		ID: b.ID,
 		Service: ServiceSummary{ID: b.Service.ID, Name: b.Service.Name, DurationMinutes: b.Service.DurationMinutes,
@@ -66,7 +73,8 @@ func FromBooking(b model.Booking, loc *time.Location) BookingResponse {
 		Date:      start.Format(time.DateOnly),
 		Time:      start.Format("15:04"),
 		StartsAt:  start,
-		EndsAt:    b.EndsAt.In(loc),
+		EndsAt:    start.Add(b.EndsAt.Sub(b.StartsAt)),
+		MovedFrom: movedFrom,
 		Cancelled: b.CancelledAt != nil,
 		Estimate: BookingEstimate{ID: b.Estimate.ID, Number: b.Estimate.Number,
 			Status: string(b.Estimate.Status), TotalCents: b.Estimate.TotalCents},

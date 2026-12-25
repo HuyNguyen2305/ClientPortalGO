@@ -14,7 +14,7 @@ import (
 const adminKey = "0123456789abcdef0123456789abcdef" // the minimum length
 
 func TestLoad(t *testing.T) {
-	keys := []string{"DATABASE_URL", "ADMIN_API_KEY", "PORT", "DB_MAX_CONNS", "QUERY_TIMEOUT", "BOOKING_MAX_LIVE", "SESSION_TTL", "MAIL_API_KEY", "MAIL_FROM", "RESET_URL_BASE", "APP_ENV", "TRUSTED_PROXIES", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_CURRENCY", "RECURRINGJOB_DATABASE_URL", "RECURRINGJOB_SCHEMA", "TAX_RATE"}
+	keys := []string{"DATABASE_URL", "ADMIN_API_KEY", "PORT", "DB_MAX_CONNS", "QUERY_TIMEOUT", "BOOKING_MAX_LIVE", "SESSION_TTL", "MAIL_API_KEY", "MAIL_FROM", "RESET_URL_BASE", "APP_ENV", "TRUSTED_PROXIES", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_CURRENCY", "RECURRINGJOB_DATABASE_URL", "RECURRINGJOB_SCHEMA", "RECURRINGJOB_API_URL", "RECURRINGJOB_API_KEY", "TAX_RATE"}
 	tests := []struct {
 		name    string
 		env     map[string]string
@@ -44,6 +44,11 @@ func TestLoad(t *testing.T) {
 			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3}, false},
 		{"recurringjob sync", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj", "RECURRINGJOB_SCHEMA": "tenant_a"},
 			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, RecurringJobURL: "postgres://rj", RecurringJobSchema: "tenant_a", ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3}, false},
+		{"recurringjob api", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj", "RECURRINGJOB_SCHEMA": "tenant_a", "RECURRINGJOB_API_URL": "http://rj:8080/", "RECURRINGJOB_API_KEY": "k"},
+			config.Config{DatabaseURL: "postgres://x", AdminAPIKey: adminKey, Port: "8080", DBMaxConns: 10, QueryTimeout: 5 * time.Second, SessionTTL: 720 * time.Hour, RecurringJobURL: "postgres://rj", RecurringJobSchema: "tenant_a", RecurringJobAPIURL: "http://rj:8080", RecurringJobAPIKey: "k", ResetURLBase: "http://localhost:3000/reset-password", MaxLiveBookings: 3}, false},
+		{"recurringjob api without database", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_API_URL": "http://rj:8080", "RECURRINGJOB_API_KEY": "k"}, config.Config{}, true},
+		{"recurringjob api without key", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj", "RECURRINGJOB_SCHEMA": "tenant_a", "RECURRINGJOB_API_URL": "http://rj:8080"}, config.Config{}, true},
+		{"recurringjob api not a url", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj", "RECURRINGJOB_SCHEMA": "tenant_a", "RECURRINGJOB_API_URL": "rj:8080", "RECURRINGJOB_API_KEY": "k"}, config.Config{}, true},
 		{"recurringjob url without schema", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj"}, config.Config{}, true},
 		{"recurringjob schema without url", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_SCHEMA": "tenant_a"}, config.Config{}, true},
 		{"recurringjob bad schema", map[string]string{"DATABASE_URL": "postgres://x", "ADMIN_API_KEY": adminKey, "RECURRINGJOB_DATABASE_URL": "postgres://rj", "RECURRINGJOB_SCHEMA": "a\"; drop"}, config.Config{}, true},

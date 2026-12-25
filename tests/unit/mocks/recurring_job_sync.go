@@ -447,6 +447,152 @@ func (_c *MockRecurringJobSync_LocationUpdated_Call) RunAndReturn(run func(ctx c
 	return _c
 }
 
+// MovedDay provides a mock function for the type MockRecurringJobSync
+func (_mock *MockRecurringJobSync) MovedDay(ctx context.Context, seriesID int64, day time.Time) (time.Time, bool, error) {
+	ret := _mock.Called(ctx, seriesID, day)
+
+	if len(ret) == 0 {
+		panic("no return value specified for MovedDay")
+	}
+
+	var r0 time.Time
+	var r1 bool
+	var r2 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, time.Time) (time.Time, bool, error)); ok {
+		return returnFunc(ctx, seriesID, day)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, time.Time) time.Time); ok {
+		r0 = returnFunc(ctx, seriesID, day)
+	} else {
+		r0 = ret.Get(0).(time.Time)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, time.Time) bool); ok {
+		r1 = returnFunc(ctx, seriesID, day)
+	} else {
+		r1 = ret.Get(1).(bool)
+	}
+	if returnFunc, ok := ret.Get(2).(func(context.Context, int64, time.Time) error); ok {
+		r2 = returnFunc(ctx, seriesID, day)
+	} else {
+		r2 = ret.Error(2)
+	}
+	return r0, r1, r2
+}
+
+// MockRecurringJobSync_MovedDay_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'MovedDay'
+type MockRecurringJobSync_MovedDay_Call struct {
+	*mock.Call
+}
+
+// MovedDay is a helper method to define mock.On call
+//   - ctx context.Context
+//   - seriesID int64
+//   - day time.Time
+func (_e *MockRecurringJobSync_Expecter) MovedDay(ctx any, seriesID any, day any) *MockRecurringJobSync_MovedDay_Call {
+	return &MockRecurringJobSync_MovedDay_Call{Call: _e.mock.On("MovedDay", ctx, seriesID, day)}
+}
+
+func (_c *MockRecurringJobSync_MovedDay_Call) Run(run func(ctx context.Context, seriesID int64, day time.Time)) *MockRecurringJobSync_MovedDay_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 time.Time
+		if args[2] != nil {
+			arg2 = args[2].(time.Time)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRecurringJobSync_MovedDay_Call) Return(to time.Time, ok bool, err error) *MockRecurringJobSync_MovedDay_Call {
+	_c.Call.Return(to, ok, err)
+	return _c
+}
+
+func (_c *MockRecurringJobSync_MovedDay_Call) RunAndReturn(run func(ctx context.Context, seriesID int64, day time.Time) (time.Time, bool, error)) *MockRecurringJobSync_MovedDay_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// MovedVisits provides a mock function for the type MockRecurringJobSync
+func (_mock *MockRecurringJobSync) MovedVisits(ctx context.Context, today time.Time) ([]model.Move, error) {
+	ret := _mock.Called(ctx, today)
+
+	if len(ret) == 0 {
+		panic("no return value specified for MovedVisits")
+	}
+
+	var r0 []model.Move
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, time.Time) ([]model.Move, error)); ok {
+		return returnFunc(ctx, today)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, time.Time) []model.Move); ok {
+		r0 = returnFunc(ctx, today)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]model.Move)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, time.Time) error); ok {
+		r1 = returnFunc(ctx, today)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRecurringJobSync_MovedVisits_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'MovedVisits'
+type MockRecurringJobSync_MovedVisits_Call struct {
+	*mock.Call
+}
+
+// MovedVisits is a helper method to define mock.On call
+//   - ctx context.Context
+//   - today time.Time
+func (_e *MockRecurringJobSync_Expecter) MovedVisits(ctx any, today any) *MockRecurringJobSync_MovedVisits_Call {
+	return &MockRecurringJobSync_MovedVisits_Call{Call: _e.mock.On("MovedVisits", ctx, today)}
+}
+
+func (_c *MockRecurringJobSync_MovedVisits_Call) Run(run func(ctx context.Context, today time.Time)) *MockRecurringJobSync_MovedVisits_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 time.Time
+		if args[1] != nil {
+			arg1 = args[1].(time.Time)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRecurringJobSync_MovedVisits_Call) Return(moves []model.Move, err error) *MockRecurringJobSync_MovedVisits_Call {
+	_c.Call.Return(moves, err)
+	return _c
+}
+
+func (_c *MockRecurringJobSync_MovedVisits_Call) RunAndReturn(run func(ctx context.Context, today time.Time) ([]model.Move, error)) *MockRecurringJobSync_MovedVisits_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // SeriesCreated provides a mock function for the type MockRecurringJobSync
 func (_mock *MockRecurringJobSync) SeriesCreated(ctx context.Context, seriesID int64) error {
 	ret := _mock.Called(ctx, seriesID)

@@ -16,6 +16,8 @@ type Booking struct {
 	EndsAt      time.Time
 	CancelledAt *time.Time
 	SeriesID    *int64 // set when the booking is a job of a recurring series
+	// MovedStartsAt is the start on the day staff moved the visit to; StartsAt stays as booked.
+	MovedStartsAt *time.Time
 
 	// The visit's work order, moved by staff.
 	WorkOrderID int64
@@ -23,6 +25,22 @@ type Booking struct {
 	StartedAt   *time.Time
 	CompletedAt *time.Time
 	Notes       *string
+}
+
+// VisitStart is when the visit takes place: as booked, or on the day staff moved it to.
+func (b Booking) VisitStart() time.Time {
+	if b.MovedStartsAt != nil {
+		return *b.MovedStartsAt
+	}
+	return b.StartsAt
+}
+
+// Move is a booking whose visit staff moved to Day, a calendar date the portal does not have yet. BookedAt is its booked
+// start and KnownAt the start the portal shows, which differs when the visit had been moved before.
+type Move struct {
+	BookingID         int64
+	BookedAt, KnownAt time.Time
+	Day               time.Time
 }
 
 // WorkFilter selects one customer's work orders, newest first. Zero ServiceID, AfterID and an

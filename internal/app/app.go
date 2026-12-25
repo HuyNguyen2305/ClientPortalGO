@@ -32,7 +32,7 @@ func New(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger, gw service.Pay
 	var visits service.VisitLister
 	if rj != nil {
 		invoices.WithRecurringJob(rj)
-		bookings.WithRecurringJob(rj)
+		bookings.WithRecurringJob(rj).WithStaffSchedule(rj)
 		catalog.WithRecurringJob(rj)
 		visits = rj
 	}

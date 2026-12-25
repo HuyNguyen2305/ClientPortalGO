@@ -24,6 +24,16 @@ func TestFromBooking(t *testing.T) {
 	assert.False(t, got.Cancelled)
 	assert.Equal(t, "Mow", got.Service.Name)
 
+	assert.Nil(t, got.MovedFrom)
+
+	moved := time.Date(2026, 12, 3, 14, 30, 0, 0, time.UTC) // 09:30 in New York (EST)
+	b.MovedStartsAt = &moved
+	got = dto.FromBooking(b, loc)
+	assert.Equal(t, []string{"2026-12-03", "09:30"}, []string{got.Date, got.Time})
+	assert.Equal(t, 10, got.EndsAt.Hour())
+	require.NotNil(t, got.MovedFrom)
+	assert.Equal(t, "2026-07-01", *got.MovedFrom)
+
 	now := time.Now()
 	b.CancelledAt = &now
 	got = dto.FromBooking(b, loc)

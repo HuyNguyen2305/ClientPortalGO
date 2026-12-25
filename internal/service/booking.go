@@ -24,6 +24,7 @@ type BookingService struct {
 	maxLive  int // upcoming live single bookings, and running series, one customer may hold
 	now      func() time.Time
 	sync     RecurringJobSync // nil when RecurringJob_Go is not connected
+	staff    StaffSchedule    // nil when RecurringJob_Go is not connected
 	tax      model.TaxRate
 }
 
@@ -45,6 +46,31 @@ func NewBookingService(docs BillingDocumentRepository, locs LocationRepository, 
 func (s *BookingService) WithRecurringJob(sync RecurringJobSync) *BookingService {
 	s.sync = sync
 	return s
+}
+
+// WithStaffSchedule keeps the times staff jobs hold from being offered or booked, and returns the service.
+func (s *BookingService) WithStaffSchedule(staff StaffSchedule) *BookingService {
+	s.staff = staff
+	return s
+}
+
+// staffBusy returns the times staff jobs hold on the days from..to. When RecurringJob cannot tell, the portal goes by
+// its own bookings: a possible clash is better than taking no bookings at all.
+func (s *BookingService) staffBusy(ctx context.Context, from, to time.Time) []model.Interval {
+	if s.staff == nil {
+		return nil
+	}
+	busy, err := s.staff.StaffVisits(ctx, from, to)
+	if err != nil {
+		slog.WarnContext(ctx, "staff jobs unknown, going by the portal's own bookings", "err", err)
+		return nil
+	}
+	return busy
+}
+
+// overlapsAny reports whether a visit from start to end overlaps one of busy; touching is fine.
+func overlapsAny(busy []model.Interval, start, end time.Time) bool {
+	return slices.ContainsFunc(busy, func(iv model.Interval) bool { return iv.Start.Before(end) && start.Before(iv.End) })
 }
 
 // Location is the business timezone; responses show booked times in it.
@@ -92,11 +118,10 @@ func (s *BookingService) Slots(ctx context.Context, serviceID int64, date string
 	if err != nil {
 		return time.Time{}, nil, fmt.Errorf("slots: %w", err)
 	}
-	return day, s.hours.FreeSlots(day, svc.DurationMinutes, busy), nil
+	return day, s.hours.FreeSlots(day, svc.DurationMinutes, append(busy, s.staffBusy(ctx, day, day)...)), nil
 }
 
-// Book creates the open estimate and the booking in one transaction. A slot taken meanwhile
-// fails the database's no-overlap constraint and comes back as ErrConflict.
+// Book creates the open estimate and the booking in one transaction. A slot taken meanwhile comes back as ErrConflict.
 func (s *BookingService) Book(ctx context.Context, customerID int64, in model.BookingInput) (model.Booking, error) {
 	svc, err := s.bookable(ctx, in.ServiceID)
 	if err != nil {
@@ -117,6 +142,10 @@ func (s *BookingService) Book(ctx context.Context, customerID int64, in model.Bo
 		return model.Booking{}, err
 	}
 
+	if overlapsAny(s.staffBusy(ctx, day, day), start, start.Add(time.Duration(svc.DurationMinutes)*time.Minute)) {
+		return model.Booking{}, fmt.Errorf("book: %w: that time slot is no longer available", model.ErrConflict)
+	}
+
 	var id int64
 	var stream string
 	err = s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
@@ -132,7 +161,7 @@ func (s *BookingService) Book(ctx context.Context, customerID int64, in model.Bo
 		if single >= s.maxLive {
 			return fmt.Errorf("%w: you already have %d upcoming bookings; cancel one first", model.ErrConflict, single)
 		}
-		if id, err = s.createJob(ctx, tx, svc, customerID, in.LocationID, day, start, nil); err != nil {
+		if id, err = s.createJob(ctx, tx, svc, customerID, in.LocationID, day, start, nil, nil); err != nil {
 			return err
 		}
 		stream, err = saveSync(ctx, s.sync, tx, model.SyncBookingCreated, id)
@@ -145,9 +174,10 @@ func (s *BookingService) Book(ctx context.Context, customerID int64, in model.Bo
 	return s.Get(ctx, customerID, id)
 }
 
-// createJob writes one estimate and the booking that points at it, copying the template's items.
+// createJob writes one estimate and the booking that points at it, copying the template's items. moved is the start on
+// the day staff already moved the visit to, nil when they did not.
 func (s *BookingService) createJob(ctx context.Context, tx BillingDocumentRepository, svc model.Service,
-	customerID, locationID int64, day, start time.Time, seriesID *int64) (int64, error) {
+	customerID, locationID int64, day, start time.Time, moved *time.Time, seriesID *int64) (int64, error) {
 	items := svc.EstimateItems()
 	subtotal := model.SumItems(items)
 	tax := s.tax.On(subtotal)
@@ -171,13 +201,14 @@ func (s *BookingService) createJob(ctx context.Context, tx BillingDocumentReposi
 		return 0, err
 	}
 	return tx.CreateBooking(ctx, model.Booking{
-		CustomerID: customerID,
-		Service:    model.Service{ID: svc.ID},
-		Location:   model.Location{ID: locationID},
-		Estimate:   model.BillingDocument{ID: estimateID},
-		StartsAt:   start,
-		EndsAt:     start.Add(time.Duration(svc.DurationMinutes) * time.Minute),
-		SeriesID:   seriesID,
+		CustomerID:    customerID,
+		Service:       model.Service{ID: svc.ID},
+		Location:      model.Location{ID: locationID},
+		Estimate:      model.BillingDocument{ID: estimateID},
+		StartsAt:      start,
+		EndsAt:        start.Add(time.Duration(svc.DurationMinutes) * time.Minute),
+		SeriesID:      seriesID,
+		MovedStartsAt: moved,
 	})
 }
 
@@ -263,7 +294,7 @@ func (s *BookingService) EndSeries(ctx context.Context, customerID, id int64) er
 
 // GenerateDue places the jobs of every running series whose date falls within the lead time: for
 // each, an estimate and a booking with its work order, the same as a single booking. One series
-// failing does not hold back the others.
+// failing does not hold back the others. Then it sends the emails that are due, those of earlier runs included.
 func (s *BookingService) GenerateDue(ctx context.Context) error {
 	now := s.now()
 	through := s.hours.DueThrough(now)
@@ -271,26 +302,28 @@ func (s *BookingService) GenerateDue(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("generate jobs: %w", err)
 	}
+	var staff []model.Interval
+	if len(ids) > 0 { // asked once for all of them, outside their transactions
+		staff = s.staffBusy(ctx, s.hours.LocalDay(now), through)
+	}
 	var errs []error
 	for _, id := range ids {
-		if err := s.generate(ctx, id, now, through); err != nil {
+		if err := s.generate(ctx, id, now, through, staff); err != nil {
 			errs = append(errs, fmt.Errorf("series %d: %w", id, err))
 		}
 	}
+	errs = append(errs, s.sendEmails(ctx))
 	return errors.Join(errs...)
 }
 
 // generate places one series' due jobs in one transaction and moves its cursor to `through`.
-// A date whose slot another booking holds, or whose time has already passed, is skipped and logged.
+// A date whose slot another booking or a staff job holds, or whose time has already passed, is skipped and logged.
 // shortcut: Days recounts from the first date on every run, fine for years of daily jobs; keep the
 // next date on the series if that ever shows up in the profile.
-func (s *BookingService) generate(ctx context.Context, id int64, now, through time.Time) error {
-	var missed []time.Time // dates whose slot another booking holds
-	var svc model.Service
-	var customerID int64
+func (s *BookingService) generate(ctx context.Context, id int64, now, through time.Time, staff []model.Interval) error {
 	var errSplitLater error
 	err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
-		missed = nil
+		var missed []time.Time // dates whose slot another booking holds
 		run, err := tx.LockSeries(ctx, id)
 		if errors.Is(err, model.ErrNotFound) { // another instance has it, or it ended meanwhile
 			return nil
@@ -298,8 +331,7 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 		if err != nil {
 			return err
 		}
-		customerID = run.CustomerID
-		svc, err = s.services.Get(ctx, run.ServiceID)
+		svc, err := s.services.Get(ctx, run.ServiceID)
 		if errors.Is(err, model.ErrNotFound) { // the template was deleted (its row stays), which ends the series
 			return s.finishSeries(ctx, tx, id, through)
 		}
@@ -341,9 +373,24 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 			length := time.Duration(svc.DurationMinutes) * time.Minute
 			for _, d := range due {
 				start := s.hours.SameTime(d, run.FirstStart)
-				taken := slices.ContainsFunc(busy, func(iv model.Interval) bool {
-					return iv.Start.Before(start.Add(length)) && start.Before(iv.End)
-				})
+				taken := overlapsAny(busy, start, start.Add(length)) || overlapsAny(staff, start, start.Add(length))
+				if taken && s.sync != nil { // staff may have moved this visit out of the way before it was placed
+					day, ok, err := s.sync.MovedDay(ctx, id, d)
+					if err != nil {
+						return err
+					}
+					if ok {
+						moved := s.hours.SameTime(day, run.FirstStart)
+						booking, err := s.createJob(ctx, tx, svc, run.CustomerID, run.LocationID, d, start, &moved, &id)
+						if err != nil {
+							return err
+						}
+						if err := s.tellMoved(ctx, tx, booking, run.CustomerID, svc.Name, start, moved); err != nil {
+							return err
+						}
+						continue
+					}
+				}
 				if taken || !start.After(now) {
 					slog.WarnContext(ctx, "recurring job skipped", "series", id, "date", d.Format(time.DateOnly), "slot_taken", taken)
 					if taken {
@@ -356,9 +403,14 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 					}
 					continue
 				}
-				if _, err := s.createJob(ctx, tx, svc, run.CustomerID, run.LocationID, d, start, &id); err != nil {
+				if _, err := s.createJob(ctx, tx, svc, run.CustomerID, run.LocationID, d, start, nil, &id); err != nil {
 					return err
 				}
+			}
+		}
+		if len(missed) > 0 {
+			if err := saveMissed(ctx, tx, run.CustomerID, svc.Name, missed); err != nil {
+				return err
 			}
 		}
 		// A rule with an end that the cursor has reached ends the series.
@@ -373,11 +425,7 @@ func (s *BookingService) generate(ctx context.Context, id int64, now, through ti
 		slog.InfoContext(ctx, "series split waits", "series", id, "err", errSplitLater)
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	s.notifyMissed(ctx, customerID, svc.Name, missed)
-	return nil
+	return err
 }
 
 // finishSeries ends a series for a reason RecurringJob does not know. The step is only saved: RetrySyncs sends it, so a
@@ -425,28 +473,57 @@ func (s *BookingService) followNewRule(ctx context.Context, tx BillingDocumentRe
 	return run, false, err
 }
 
-// notifyMissed emails the customer that these dates of their recurring service could not be booked
-// because the time was taken. A customer without an email, or a failed send, is only logged: the job
-// run must not fail over a message.
-// shortcut: one email per series per run and no retry if the mailer is down; add an outbox if that matters.
-func (s *BookingService) notifyMissed(ctx context.Context, customerID int64, name string, dates []time.Time) {
-	if len(dates) == 0 {
-		return
-	}
-	c, err := s.people.Get(ctx, customerID)
-	if err != nil || c.Email == nil {
-		slog.WarnContext(ctx, "skipped recurring job not announced", "customer_id", customerID, "err", err)
-		return
-	}
+// saveMissed saves an email telling the customer that these dates of their recurring service could not be booked
+// because the time was taken.
+func saveMissed(ctx context.Context, tx BillingDocumentRepository, customerID int64, name string, dates []time.Time) error {
 	lines := make([]string, len(dates))
 	for i, d := range dates {
 		lines[i] = d.Format("Mon 2 Jan 2006")
 	}
 	body := "We could not book these dates of your recurring " + name + " because the time was already taken:\n\n" +
 		strings.Join(lines, "\n") + "\n\nYour other visits are unchanged. Please contact us to arrange another time."
-	if err := s.mailer.Send(ctx, *c.Email, "A recurring visit could not be booked", body); err != nil {
-		slog.ErrorContext(ctx, "send skipped job email", "customer_id", customerID, "err", err)
+	return tx.SaveEmail(ctx, customerID, "A recurring visit could not be booked", body)
+}
+
+// emailGiveUp is how long a failing email is retried before it is dropped.
+const emailGiveUp = 3 * 24 * time.Hour
+
+// sendEmails sends every saved email that is due. A failed one stays saved for a later run; only a database error on
+// the outbox itself ends it early. An email can arrive twice when the portal stops between sending and deleting it.
+// shortcut: one at a time in the job run, so a hanging provider delays the next run; give it its own timer if that shows.
+func (s *BookingService) sendEmails(ctx context.Context) error {
+	for {
+		e, err := s.docs.ClaimEmail(ctx)
+		if errors.Is(err, model.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.sendEmail(ctx, e); err != nil {
+			if s.now().Sub(e.CreatedAt) < emailGiveUp {
+				slog.WarnContext(ctx, "email not sent, will retry", "id", e.ID, "customer_id", e.CustomerID, "err", err)
+				continue
+			}
+			slog.ErrorContext(ctx, "email given up", "id", e.ID, "customer_id", e.CustomerID, "subject", e.Subject, "err", err)
+		}
+		if err := s.docs.DeleteEmail(ctx, e.ID); err != nil {
+			return err
+		}
 	}
+}
+
+// sendEmail sends e to the customer's current address. A customer without one is only logged.
+func (s *BookingService) sendEmail(ctx context.Context, e model.Email) error {
+	c, err := s.people.Get(ctx, e.CustomerID)
+	if err != nil {
+		return err
+	}
+	if c.Email == nil {
+		slog.WarnContext(ctx, "customer has no email address", "customer_id", e.CustomerID, "subject", e.Subject)
+		return nil
+	}
+	return s.mailer.Send(ctx, *c.Email, e.Subject, e.Body)
 }
 
 // Cancel cancels one of the customer's live bookings and declines its estimate, freeing the slot.
@@ -466,7 +543,7 @@ func (s *BookingService) Cancel(ctx context.Context, customerID, id int64) (mode
 			return fmt.Errorf("%w: work on booking %d has already started", model.ErrConflict, id)
 		}
 		// A visit that took place must stay billable: cancelling would decline its estimate for good.
-		if !b.StartsAt.After(s.now()) {
+		if !b.VisitStart().After(s.now()) {
 			return fmt.Errorf("%w: booking %d has already started", model.ErrConflict, id)
 		}
 		// Lock the estimate first: Convert holds the same lock, so it cannot slip in after the check below.

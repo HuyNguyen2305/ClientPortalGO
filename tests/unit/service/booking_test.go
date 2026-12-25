@@ -21,6 +21,7 @@ type bookingFixture struct {
 	services *mocks.MockServiceRepository
 	people   *mocks.MockCustomerRepository
 	mailer   *mocks.MockMailer
+	due      *[]model.Email // the saved emails ClaimEmail hands out
 	svc      *service.BookingService
 	loc      *time.Location
 }
@@ -38,7 +39,17 @@ func newBookingFixture(t *testing.T) bookingFixture {
 	services := mocks.NewMockServiceRepository(t)
 	people := mocks.NewMockCustomerRepository(t)
 	mailer := mocks.NewMockMailer(t)
-	return bookingFixture{docs: docs, locs: locs, services: services, people: people, mailer: mailer, loc: loc,
+	due := &[]model.Email{}
+	docs.EXPECT().ClaimEmail(mock.Anything).RunAndReturn(func(context.Context) (model.Email, error) {
+		if len(*due) == 0 {
+			return model.Email{}, model.ErrNotFound
+		}
+		e := (*due)[0]
+		*due = (*due)[1:]
+		return e, nil
+	}).Maybe()
+	docs.EXPECT().ClashWith(mock.Anything, mock.Anything).Return(0, nil).Maybe()
+	return bookingFixture{due: due, docs: docs, locs: locs, services: services, people: people, mailer: mailer, loc: loc,
 		svc: service.NewBookingService(docs, locs, services, people, mailer, hours, 3, fixedNow)}
 }
 

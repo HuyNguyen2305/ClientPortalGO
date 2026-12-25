@@ -70,7 +70,7 @@ One customer's recurring booking of a template: `customer_id`, `location_id`, `s
 Migration 000015 moved the work-order state (`status`, `started_at`, `completed_at`, `notes`) off
 `bookings` into `work_orders`; see Work orders.
 
-Constraint `bookings_no_overlap`:
+Constraint `bookings_no_overlap` (since migration 000029 it leaves out visits staff moved):
 `EXCLUDE USING gist (tstzrange(starts_at, ends_at) WITH &&) WHERE (cancelled_at IS NULL)`.
 The ranges are half-open, so touching visits (09:00–09:30 and 09:30–10:00) are allowed. Two
 concurrent overlapping bookings: the database accepts exactly one. No extension is needed.
@@ -114,7 +114,7 @@ Config (all optional, with defaults):
   before the chosen date; 409 if the customer already has a running series of that service.
 - A ticker (`BookingService.GenerateDue`) places each job as it comes within `JOB_LEAD_HOURS`: an
   estimate, a booking and its work order, the same as a single booking, then moves
-  `generated_through`. A date whose slot is taken, or already past, is skipped and logged; for a taken slot the customer is also emailed (when they have an address), once per run, with no retry.
+  `generated_through`. A date whose slot is taken, or already past, is skipped and logged; for a taken slot the customer is also emailed (when they have an address), once per run. The email is saved in `email_outbox` (migration 000027) with the skip and retried by the job run for 3 days.
 - A series ends on `DELETE /booking-series/:id` (204), when its template is deleted (within a
   minute, and RecurringJob is told), or when its rule runs out. Jobs already placed stay; cancel them one by one.
 
@@ -370,10 +370,24 @@ the services as `RecurringJobSync` and `VisitLister`; without the URL both are n
   refunded). A step also waits until its booking's or series' job is created. A payment that waits for staff holds up
   neither a cancel nor the end of a series. A refund makes a waiting payment drop out, and paying again makes a
   waiting refund drop out: each step reads the portal invoice's current status.
+- **Visits staff move.** Rescheduling a visit in RecurringJob marks its day `rescheduled` and opens the new day. Cancel,
+  paid and refunded steps follow it there (`VisitSkipped` does not: the new day does not have the taken time). On the
+  same one-minute timer `FollowMoves` stores the new start in `bookings.moved_starts_at` (migration 000028) and saves an
+  email to the customer. `starts_at` stays as booked, since it matches the visit to RecurringJob. Bookings show the new
+  day, with the booked date in `moved_from`; the upcoming list, the booking limit, the cancel check and
+  the free times use the new day. `bookings_no_overlap` leaves moved visits out (migration 000029), and a booking is
+  refused at the time a moved one holds. A recurring visit whose time is taken when it is placed, but which staff had
+  already moved, is booked on its new day (`MovedDay`). Limits: a move is known up to a minute later, and staff can move
+  a visit onto a taken time, which is logged.
 - **`GET /visits`** (customer session; route exists only when connected) lists the customer's jobs from
   RecurringJob, newest first, in the usual `{"data": [...]}` envelope but with no `next_cursor`. shortcut: the
   newest 100 jobs, and a recurring job shows only its first date; expand occurrences and add a cursor when the
   portal needs a calendar.
+- **Jobs staff make in RecurringJob hold their times** when `RECURRINGJOB_API_URL` is set. Free times, booking and
+  placing a series' visits ask its `GET /visits` (`StaffVisits`) and leave out the portal's own jobs. It is asked over
+  HTTP so the repeat rules are not copied here. When it cannot answer, the portal logs a warning and goes by its own
+  bookings. The portal sends its own `visits` key (`RECURRINGJOB_API_KEY`), which opens nothing else there. Limit: staff can still make a job on a time the
+  portal booked, or at the same moment as a booking.
 - **Series it cannot repeat exactly are refused when booked** (`RecurringJobSync.CheckSeries`, a 400): a monthly
   series on day 29-31 and a yearly one on 29 February, which RecurringJob clamps and the portal skips.
 - **Known limits:**

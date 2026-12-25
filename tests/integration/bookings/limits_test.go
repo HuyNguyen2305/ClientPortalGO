@@ -3,6 +3,7 @@
 package bookings_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -13,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"clientportal/internal/dto"
+	"clientportal/internal/model"
+	"clientportal/internal/repository"
 	"clientportal/tests/integration/testapp"
 )
 
@@ -98,7 +101,9 @@ func TestCancelAfterWorkStartedLeavesTheEstimateAlone(t *testing.T) {
 	assert.Equal(t, "open", status)
 }
 
-func TestSkippedRecurringJobIsEmailed(t *testing.T) {
+// takenSeries is a world where the first visit of Ann's new weekly series falls on a slot another customer holds.
+func takenSeries(t *testing.T) world {
+	t.Helper()
 	w := newWorld(t)
 	weekly := w.template(t, map[string]any{
 		"name": "Weekly Service", "duration_minutes": 30, "price_cents": 4500,
@@ -119,12 +124,81 @@ func TestSkippedRecurringJobIsEmailed(t *testing.T) {
 
 	code, _ := w.bookSeries(t, ann, annLoc, weekly.ID, tomorrow(), "09:15")
 	require.Equal(t, http.StatusCreated, code)
+	return w
+}
+
+func TestSkippedRecurringJobIsEmailed(t *testing.T) {
+	w := takenSeries(t)
 	w.generate(t)
 	w.generate(t) // the date is not retried, so no second email
 
 	require.Len(t, w.app.Mailer.Sent, 1)
 	assert.Equal(t, "ann@example.com", w.app.Mailer.Sent[0].To)
 	assert.Contains(t, w.app.Mailer.Sent[0].Body, "Weekly Service")
+}
+
+func (w world) savedEmails(t *testing.T) (n int) {
+	t.Helper()
+	require.NoError(t, w.app.Pool.QueryRow(t.Context(), `SELECT count(*) FROM email_outbox`).Scan(&n))
+	return n
+}
+
+func TestSkippedJobEmailIsRetried(t *testing.T) {
+	w := takenSeries(t)
+	w.app.Mailer.Err = errors.New("provider down")
+	w.generate(t)
+	assert.Equal(t, 1, w.savedEmails(t), "the failed email is kept")
+	var through time.Time
+	require.NoError(t, w.app.Pool.QueryRow(t.Context(), `SELECT generated_through FROM booking_series`).Scan(&through))
+	assert.Equal(t, tomorrow(), through.Format(time.DateOnly), "the visit is skipped all the same")
+
+	w.app.Mailer.Err = nil
+	w.generate(t)
+	assert.Empty(t, w.app.Mailer.Sent, "not before its next try")
+
+	_, err := w.app.Pool.Exec(t.Context(), `UPDATE email_outbox SET next_attempt_at = now()`)
+	require.NoError(t, err)
+	_, err = w.app.Pool.Exec(t.Context(), `UPDATE customers SET email = 'new@example.com' WHERE email = 'ann@example.com'`)
+	require.NoError(t, err)
+	w.generate(t)
+	w.generate(t)
+	require.Len(t, w.app.Mailer.Sent, 1)
+	assert.Equal(t, "new@example.com", w.app.Mailer.Sent[0].To, "the address is read at each try")
+	assert.Zero(t, w.savedEmails(t))
+}
+
+func TestSkippedJobEmailIsSavedWithTheSkip(t *testing.T) {
+	w := takenSeries(t)
+	exec := func(sql string) {
+		t.Helper()
+		_, err := w.app.Pool.Exec(t.Context(), sql)
+		require.NoError(t, err)
+	}
+	exec(`ALTER TABLE booking_series ADD CONSTRAINT stay CHECK (generated_through < DATE '` + tomorrow() + `')`)
+	require.Error(t, w.app.Jobs.GenerateDue(t.Context()), "the cursor cannot move")
+	assert.Zero(t, w.savedEmails(t), "a rolled-back run saves no email")
+	assert.Empty(t, w.app.Mailer.Sent)
+
+	exec(`ALTER TABLE booking_series DROP CONSTRAINT stay`)
+	w.generate(t)
+	assert.Len(t, w.app.Mailer.Sent, 1)
+}
+
+func TestSavedEmailIsSentOnceByTwoInstances(t *testing.T) {
+	w := takenSeries(t)
+	w.app.Mailer.Err = errors.New("provider down")
+	w.generate(t)
+	_, err := w.app.Pool.Exec(t.Context(), `UPDATE email_outbox SET next_attempt_at = now()`)
+	require.NoError(t, err)
+	repo := repository.NewBillingDocuments(w.app.Pool, 5*time.Second)
+	claimed := parallel(4, func(int) int {
+		if _, err := repo.ClaimEmail(t.Context()); err != nil {
+			assert.ErrorIs(t, err, model.ErrNotFound)
+			return 0
+		}
+		return 1
+	})
+	assert.Equal(t, 1, count(claimed, 1))
 }
 
 func TestDecliningAnEstimateAfterWorkStartedIsRefused(t *testing.T) {

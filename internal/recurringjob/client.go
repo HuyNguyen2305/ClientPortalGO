@@ -35,6 +35,8 @@ type Client struct {
 	loc    *time.Location // the business timezone: RecurringJob stores a job's date and time as local civil values
 	// timeout bounds each public call, so a slow or locked RecurringJob database cannot hold a request open.
 	timeout time.Duration
+	// api and schema reach RecurringJob_Go over HTTP; an empty api leaves StaffVisits off.
+	api, schema, apiKey string
 }
 
 // New returns a client over the RecurringJob pool (from Dial) and the portal database; each call gets timeout.
@@ -292,13 +294,14 @@ func (c *Client) SeriesEnded(ctx context.Context, seriesID int64) error {
 		return fmt.Errorf("recurringjob end series %d: %w", seriesID, err)
 	}
 	if early {
-		return c.cancelVisit(ctx, job, first)
+		return c.cancelVisit(ctx, job, first, true)
 	}
 	return nil
 }
 
 // VisitSkipped cancels the series' visit on day, a calendar date, because the portal found its time taken and did not
-// book it. The rest of the series repeats on. A series that never reached RecurringJob is ignored.
+// book it. The rest of the series repeats on. A series that never reached RecurringJob is ignored, and so is a visit
+// staff have already moved: its new day does not have the taken time.
 func (c *Client) VisitSkipped(ctx context.Context, seriesID int64, day time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -306,7 +309,7 @@ func (c *Client) VisitSkipped(ctx context.Context, seriesID int64, day time.Time
 	if err != nil || !ok {
 		return err
 	}
-	return c.cancelVisit(ctx, job, day.Format(time.DateOnly))
+	return c.cancelVisit(ctx, job, day.Format(time.DateOnly), false)
 }
 
 // visitFrom reads the linked job and start of booking b. It is one statement, so a series split in between cannot give
@@ -326,6 +329,14 @@ func (c *Client) visitOf(ctx context.Context, where string, id int64) (job, date
 	return job, start.In(c.loc).Format(time.DateOnly), true, nil
 }
 
+// visitDays is a WITH clause listing in days every day job $1's visit booked for $2 has been on. When staff move a visit,
+// RecurringJob marks the old day rescheduled and opens the new one; unpaid invoices follow it and paid ones stay behind.
+const visitDays = `WITH RECURSIVE days(day) AS (
+	SELECT $2::date
+	UNION ALL
+	SELECT o.rescheduled_to FROM days JOIN job_occurrences o
+		ON o.job_id = $1 AND o.occurrence_date = days.day AND o.status = 'rescheduled') `
+
 // EstimateCancelled cancels the visit of a booking whose estimate was declined or cancelled.
 func (c *Client) EstimateCancelled(ctx context.Context, estimateID int64) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
@@ -334,19 +345,37 @@ func (c *Client) EstimateCancelled(ctx context.Context, estimateID int64) error 
 	if err != nil || !ok {
 		return err
 	}
-	return c.cancelVisit(ctx, job, date)
+	return c.cancelVisit(ctx, job, date, true)
 }
 
 // cancelVisit cancels a job's visit on date: its occurrence, the unpaid invoices and the unfinished work orders of
-// that visit, under the occurrence lock RecurringJob uses.
-func (c *Client) cancelVisit(ctx context.Context, job, date string) error {
+// that visit, under the occurrence lock RecurringJob uses. With follow, a visit staff moved is cancelled on its new day.
+func (c *Client) cancelVisit(ctx context.Context, job, date string, follow bool) error {
 	tx, err := c.begin(ctx)
 	if err != nil {
 		return fmt.Errorf("recurringjob cancel: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	for {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':' || $1::text || ':' || $2::text, 0))`, job, date); err != nil {
+			return fmt.Errorf("recurringjob cancel: %w", err)
+		}
+		if !follow {
+			break
+		}
+		// Read under the day's lock, which a move holds too; a move is always to a later day, so this ends.
+		var to string
+		err := tx.QueryRow(ctx, `SELECT rescheduled_to::text FROM job_occurrences
+			WHERE job_id = $1 AND occurrence_date = $2::date AND status = 'rescheduled'`, job, date).Scan(&to)
+		if errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("recurringjob cancel: %w", err)
+		}
+		date = to
+	}
 	for _, q := range []string{
-		`SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':' || $1::text || ':' || $2::text, 0))`,
 		// A completed visit stays completed: the WHERE leaves it alone.
 		`INSERT INTO job_occurrences (job_id, occurrence_date, status) VALUES ($1, $2::date, 'canceled')
 			ON CONFLICT (job_id, occurrence_date) DO UPDATE SET status = 'canceled', updated_at = now()
@@ -374,8 +403,8 @@ func (c *Client) InvoicePaid(ctx context.Context, invoiceID int64) error {
 	if err != nil || !ok {
 		return err
 	}
-	tag, err := c.rj.Exec(ctx, `UPDATE customer_documents SET status = 'paid', paid_at = now(), updated_at = now()
-		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date = $2::date AND status = 'sent'`, job, date)
+	tag, err := c.rj.Exec(ctx, visitDays+`UPDATE customer_documents SET status = 'paid', paid_at = now(), updated_at = now()
+		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date IN (SELECT day FROM days) AND status = 'sent'`, job, date)
 	if err != nil {
 		return fmt.Errorf("recurringjob invoice paid: %w", err)
 	}
@@ -384,8 +413,8 @@ func (c *Client) InvoicePaid(ctx context.Context, invoiceID int64) error {
 	}
 	// Nothing was sent. A retry on an invoice already marked paid is fine.
 	var paid bool
-	if err := c.rj.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_documents
-		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date = $2::date AND status = 'paid')`, job, date).Scan(&paid); err != nil {
+	if err := c.rj.QueryRow(ctx, visitDays+`SELECT EXISTS (SELECT 1 FROM customer_documents
+		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date IN (SELECT day FROM days) AND status = 'paid')`, job, date).Scan(&paid); err != nil {
 		return fmt.Errorf("recurringjob invoice paid: %w", err)
 	}
 	if !paid {
@@ -404,8 +433,8 @@ func (c *Client) InvoiceRefunded(ctx context.Context, invoiceID int64) error {
 	if err != nil || !ok {
 		return err
 	}
-	tag, err := c.rj.Exec(ctx, `UPDATE customer_documents SET status = 'refunded', refunded_at = now(), updated_at = now()
-		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date = $2::date AND status = 'paid'`, job, date)
+	tag, err := c.rj.Exec(ctx, visitDays+`UPDATE customer_documents SET status = 'refunded', refunded_at = now(), updated_at = now()
+		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date IN (SELECT day FROM days) AND status = 'paid'`, job, date)
 	if err != nil {
 		return fmt.Errorf("recurringjob invoice refunded: %w", err)
 	}
@@ -413,8 +442,8 @@ func (c *Client) InvoiceRefunded(ctx context.Context, invoiceID int64) error {
 		return nil
 	}
 	var refunded bool
-	if err := c.rj.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM customer_documents
-		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date = $2::date AND status = 'refunded')`, job, date).Scan(&refunded); err != nil {
+	if err := c.rj.QueryRow(ctx, visitDays+`SELECT EXISTS (SELECT 1 FROM customer_documents
+		WHERE type = 'invoice' AND job_id = $1 AND occurrence_date IN (SELECT day FROM days) AND status = 'refunded')`, job, date).Scan(&refunded); err != nil {
 		return fmt.Errorf("recurringjob invoice refunded: %w", err)
 	}
 	if !refunded {
@@ -466,7 +495,70 @@ func (c *Client) copyEdit(ctx context.Context, kind string, id int64, read, writ
 	return nil
 }
 
+// MovedVisits lists the live bookings whose visit staff moved to a day from today on that the portal does not show yet.
+// Only a visit still open on its new day counts, and one whose work started in the portal does not.
+// shortcut: reads every rescheduled occurrence on each run; add an index on their status if that table gets large.
+func (c *Client) MovedVisits(ctx context.Context, today time.Time) ([]model.Move, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	var jobs, booked, days []string
+	if err := c.rj.QueryRow(ctx, `WITH RECURSIVE moves AS (
+			SELECT job_id, occurrence_date AS booked_on, rescheduled_to AS visit_on FROM job_occurrences WHERE status = 'rescheduled'
+			UNION ALL
+			SELECT m.job_id, m.booked_on, o.rescheduled_to FROM moves m JOIN job_occurrences o
+				ON o.job_id = m.job_id AND o.occurrence_date = m.visit_on AND o.status = 'rescheduled')
+		SELECT COALESCE(array_agg(m.job_id::text), '{}'), COALESCE(array_agg(m.booked_on::text), '{}'), COALESCE(array_agg(m.visit_on::text), '{}')
+		FROM moves m JOIN job_occurrences o ON o.job_id = m.job_id AND o.occurrence_date = m.visit_on
+		WHERE o.status IN ('unconfirmed', 'confirmed') AND m.visit_on >= $1::date`, today.Format(time.DateOnly)).Scan(&jobs, &booked, &days); err != nil {
+		return nil, fmt.Errorf("recurringjob moved visits: %w", err)
+	}
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+	rows, err := c.portal.Query(ctx, `SELECT b.id, b.starts_at, COALESCE(b.moved_starts_at, b.starts_at), m.visit_on::date
+		FROM unnest($1::text[], $2::text[], $3::text[]) AS m(job, booked_on, visit_on)
+		JOIN recurringjob_links l ON l.remote_id = m.job::uuid AND l.kind IN ('booking', 'series')
+		JOIN bookings b ON l.kind = CASE WHEN b.series_id IS NULL THEN 'booking' ELSE 'series' END AND l.local_id = COALESCE(b.series_id, b.id)
+			AND (b.starts_at AT TIME ZONE $4)::date = m.booked_on::date
+		JOIN work_orders w ON w.booking_id = b.id AND w.status = 'scheduled'
+		WHERE b.cancelled_at IS NULL AND (b.moved_starts_at AT TIME ZONE $4)::date IS DISTINCT FROM m.visit_on::date
+		ORDER BY b.id`, jobs, booked, days, c.loc.String())
+	if err != nil {
+		return nil, fmt.Errorf("moved bookings: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Move, error) {
+		var m model.Move
+		err := row.Scan(&m.BookingID, &m.BookedAt, &m.KnownAt, &m.Day)
+		return m, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("moved bookings: %w", err)
+	}
+	return out, nil
+}
+
+// MovedDay returns the day staff moved the series' visit of day to, both calendar dates. ok is false when it was not
+// moved, is no longer open there, or the series never reached RecurringJob.
+func (c *Client) MovedDay(ctx context.Context, seriesID int64, day time.Time) (to time.Time, ok bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	job, ok, err := c.remote(ctx, kindSeries, seriesID)
+	if err != nil || !ok {
+		return time.Time{}, false, err
+	}
+	err = c.rj.QueryRow(ctx, visitDays+`SELECT o.occurrence_date FROM days JOIN job_occurrences o ON o.job_id = $1 AND o.occurrence_date = days.day
+		WHERE days.day > $2::date AND o.status IN ('unconfirmed', 'confirmed')`, job, day.Format(time.DateOnly)).Scan(&to)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("recurringjob moved day of series %d: %w", seriesID, err)
+	}
+	return to, true, nil
+}
+
 // Visits lists a customer's jobs from RecurringJob, newest first. A job that was never mirrored gives none.
+// A visit staff moved is shown on its new day.
 // shortcut: the newest 100 jobs, and a recurring job shows only its first date; expand occurrences when the
 // portal needs a calendar.
 func (c *Client) Visits(ctx context.Context, customerID int64) ([]model.Visit, error) {
@@ -476,11 +568,18 @@ func (c *Client) Visits(ctx context.Context, customerID int64) ([]model.Visit, e
 	if err != nil || !ok {
 		return nil, err
 	}
-	rows, err := c.rj.Query(ctx, `SELECT j.id::text, st.name, j.date::text, to_char(j.start_time, 'HH24:MI'), j.length_minutes,
+	rows, err := c.rj.Query(ctx, `SELECT j.id::text, st.name, v.day::text, to_char(j.start_time, 'HH24:MI'), j.length_minutes,
 			COALESCE(o.status, j.status), j.recurrence IS NOT NULL
 		FROM jobs j JOIN service_types st ON st.id = j.service_type_id
-		LEFT JOIN job_occurrences o ON o.job_id = j.id AND o.occurrence_date = j.date
-		WHERE j.customer_id = $1 ORDER BY j.date DESC, j.start_time DESC LIMIT 100`, cust)
+		CROSS JOIN LATERAL (
+			WITH RECURSIVE days(day) AS (
+				SELECT j.date
+				UNION ALL
+				SELECT r.rescheduled_to FROM days JOIN job_occurrences r
+					ON r.job_id = j.id AND r.occurrence_date = days.day AND r.status = 'rescheduled')
+			SELECT max(day) AS day FROM days) v
+		LEFT JOIN job_occurrences o ON o.job_id = j.id AND o.occurrence_date = v.day
+		WHERE j.customer_id = $1 ORDER BY v.day DESC, j.start_time DESC LIMIT 100`, cust)
 	if err != nil {
 		return nil, fmt.Errorf("recurringjob visits: %w", err)
 	}

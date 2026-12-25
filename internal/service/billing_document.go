@@ -84,11 +84,16 @@ type BillingDocumentRepository interface {
 	CountUpcomingSingles(ctx context.Context, customerID int64, now time.Time) (int, error)
 	// CountLiveSeries counts the customer's series that have not ended.
 	CountLiveSeries(ctx context.Context, customerID int64) (int, error)
-	// BusyIntervals returns every live booking overlapping [from, to), for any customer.
+	// ClashWith returns another live booking whose visit overlaps the booking's, 0 when there is none.
+	ClashWith(ctx context.Context, id int64) (int64, error)
+	// BusyIntervals returns every live booking overlapping [from, to), for any customer, a moved one at its new time.
 	BusyIntervals(ctx context.Context, from, to time.Time) ([]model.Interval, error)
 	GetBooking(ctx context.Context, customerID, id int64) (model.Booking, error)
 	// AdvanceWork moves a live booking's work order from one status to the next; notes, if given, replace the old ones.
 	AdvanceWork(ctx context.Context, id int64, from, to model.WorkStatus, notes *string) error
+	// MoveBooking records a live booking's start on the day staff moved it to and returns its customer and service name;
+	// one that was cancelled or already has that start is ErrNotFound.
+	MoveBooking(ctx context.Context, id int64, startsAt time.Time) (customerID int64, service string, err error)
 	// ListWorkOrders returns the customer's work orders, newest first, as bookings carrying them.
 	ListWorkOrders(ctx context.Context, f model.WorkFilter) ([]model.Booking, error)
 	// HasConvertedInvoice reports whether an invoice was created from the estimate.
@@ -106,6 +111,15 @@ type BillingDocumentRepository interface {
 	ClaimSync(ctx context.Context, stream string) (model.Sync, error)
 	// DeleteSync removes a step that is done.
 	DeleteSync(ctx context.Context, id int64) error
+
+	// The email outbox lives here for the same reason.
+
+	// SaveEmail records an email to send to the customer.
+	SaveEmail(ctx context.Context, customerID int64, subject, body string) error
+	// ClaimEmail takes the next due email and books its next try; none is ErrNotFound.
+	ClaimEmail(ctx context.Context) (model.Email, error)
+	// DeleteEmail removes an email that is sent or given up.
+	DeleteEmail(ctx context.Context, id int64) error
 }
 
 // BillingDocumentService manages invoices and estimates.

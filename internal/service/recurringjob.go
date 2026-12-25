@@ -33,6 +33,16 @@ type RecurringJobSync interface {
 	CustomerUpdated(ctx context.Context, customerID int64) error
 	LocationUpdated(ctx context.Context, locationID int64) error
 	ServiceUpdated(ctx context.Context, serviceID int64) error
+	// MovedVisits lists the live bookings whose open visit staff moved to a day, from today on, the portal does not show.
+	MovedVisits(ctx context.Context, today time.Time) ([]model.Move, error)
+	// MovedDay returns the day staff moved the series' visit of day to; ok is false when it was not moved or is not open.
+	MovedDay(ctx context.Context, seriesID int64, day time.Time) (to time.Time, ok bool, err error)
+}
+
+// StaffSchedule tells the times jobs that staff made in RecurringJob_Go hold.
+type StaffSchedule interface {
+	// StaffVisits returns the times held on the days from..to (calendar dates), leaving out the portal's own jobs.
+	StaffVisits(ctx context.Context, from, to time.Time) ([]model.Interval, error)
 }
 
 // VisitLister reads a customer's jobs back from RecurringJob_Go.
@@ -70,6 +80,51 @@ func (s *BookingService) RetrySyncs(ctx context.Context) error {
 		return nil
 	}
 	return deliver(ctx, s.sync, s.docs, "")
+}
+
+// FollowMoves gives bookings the day staff moved their visits to in RecurringJob, and saves an email that tells the
+// customer. One booking failing does not hold back the others.
+func (s *BookingService) FollowMoves(ctx context.Context) error {
+	if s.sync == nil {
+		return nil
+	}
+	moves, err := s.sync.MovedVisits(ctx, s.hours.LocalDay(s.now()))
+	if err != nil {
+		return fmt.Errorf("follow moves: %w", err)
+	}
+	var errs []error
+	for _, m := range moves {
+		start := s.hours.SameTime(m.Day, m.BookedAt)
+		err := s.docs.WithTx(ctx, func(tx BillingDocumentRepository) error {
+			customerID, service, err := tx.MoveBooking(ctx, m.BookingID, start)
+			if err != nil {
+				return err
+			}
+			return s.tellMoved(ctx, tx, m.BookingID, customerID, service, m.KnownAt, start)
+		})
+		if err != nil && !errors.Is(err, model.ErrNotFound) { // not found: cancelled, or done by another instance
+			errs = append(errs, fmt.Errorf("follow move of booking %d: %w", m.BookingID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// tellMoved saves an email telling the customer that a booking's visit has moved, unless it has begun. Staff can move a
+// visit onto a taken time, which is only logged.
+func (s *BookingService) tellMoved(ctx context.Context, tx BillingDocumentRepository, id, customerID int64, service string, from, to time.Time) error {
+	other, err := tx.ClashWith(ctx, id)
+	if err != nil {
+		return err
+	}
+	if other != 0 {
+		slog.WarnContext(ctx, "moved visit overlaps another booking", "booking", id, "other", other, "at", to)
+	}
+	if !to.After(s.now()) {
+		return nil
+	}
+	body := "Your " + service + " visit on " + from.In(s.hours.Loc).Format("Mon 2 Jan 2006") + " has been moved to " +
+		to.Format("Mon 2 Jan 2006 at 15:04") + ".\n\nPlease contact us if the new day does not suit you."
+	return tx.SaveEmail(ctx, customerID, "Your visit has been moved", body)
 }
 
 // deliver runs the due steps of one stream, or of all when stream is "". Only a portal database error ends it early.
