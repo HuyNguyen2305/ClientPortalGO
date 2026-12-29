@@ -67,7 +67,8 @@ func run(log *slog.Logger) error {
 	// A nil client leaves the RecurringJob_Go sync and /visits off.
 	var rj *recurringjob.Client
 	if cfg.RecurringJobURL != "" {
-		rjPool, err := recurringjob.Dial(ctx, cfg.RecurringJobURL, cfg.RecurringJobSchema, cfg.DBMaxConns)
+		// At least 2: a booking holds the staff schedule on one connection while it is mirrored on another.
+		rjPool, err := recurringjob.Dial(ctx, cfg.RecurringJobURL, cfg.RecurringJobSchema, max(cfg.DBMaxConns, 2))
 		if err != nil {
 			return err
 		}

@@ -19,6 +19,12 @@ func TestStaffVisitsWithoutTheAPI(t *testing.T) {
 	assert.Empty(t, busy)
 }
 
+func TestHoldScheduleWithoutTheAPI(t *testing.T) {
+	release, err := recurringjob.New(nil, nil, time.UTC, time.Second).HoldSchedule(t.Context()) // a nil pool: any use would panic
+	require.NoError(t, err)
+	release()
+}
+
 func TestStaffVisitsFailures(t *testing.T) {
 	day := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
 	one := func(start, end string) string {

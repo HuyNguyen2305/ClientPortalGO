@@ -48,6 +48,68 @@ func (_m *MockStaffSchedule) EXPECT() *MockStaffSchedule_Expecter {
 	return &MockStaffSchedule_Expecter{mock: &_m.Mock}
 }
 
+// HoldSchedule provides a mock function for the type MockStaffSchedule
+func (_mock *MockStaffSchedule) HoldSchedule(ctx context.Context) (func(), error) {
+	ret := _mock.Called(ctx)
+
+	if len(ret) == 0 {
+		panic("no return value specified for HoldSchedule")
+	}
+
+	var r0 func()
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context) (func(), error)); ok {
+		return returnFunc(ctx)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context) func()); ok {
+		r0 = returnFunc(ctx)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(func())
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context) error); ok {
+		r1 = returnFunc(ctx)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockStaffSchedule_HoldSchedule_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'HoldSchedule'
+type MockStaffSchedule_HoldSchedule_Call struct {
+	*mock.Call
+}
+
+// HoldSchedule is a helper method to define mock.On call
+//   - ctx context.Context
+func (_e *MockStaffSchedule_Expecter) HoldSchedule(ctx any) *MockStaffSchedule_HoldSchedule_Call {
+	return &MockStaffSchedule_HoldSchedule_Call{Call: _e.mock.On("HoldSchedule", ctx)}
+}
+
+func (_c *MockStaffSchedule_HoldSchedule_Call) Run(run func(ctx context.Context)) *MockStaffSchedule_HoldSchedule_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStaffSchedule_HoldSchedule_Call) Return(release func(), err error) *MockStaffSchedule_HoldSchedule_Call {
+	_c.Call.Return(release, err)
+	return _c
+}
+
+func (_c *MockStaffSchedule_HoldSchedule_Call) RunAndReturn(run func(ctx context.Context) (func(), error)) *MockStaffSchedule_HoldSchedule_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // StaffVisits provides a mock function for the type MockStaffSchedule
 func (_mock *MockStaffSchedule) StaffVisits(ctx context.Context, from time.Time, to time.Time) ([]model.Interval, error) {
 	ret := _mock.Called(ctx, from, to)

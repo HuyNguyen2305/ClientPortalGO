@@ -37,11 +37,13 @@ type Client struct {
 	timeout time.Duration
 	// api and schema reach RecurringJob_Go over HTTP; an empty api leaves StaffVisits off.
 	api, schema, apiKey string
+	// holding lets one HoldSchedule at a time have a connection, so waiting bookings cannot use up the pool.
+	holding chan struct{}
 }
 
 // New returns a client over the RecurringJob pool (from Dial) and the portal database; each call gets timeout.
 func New(rj *pgxpool.Pool, portal db.DBTX, loc *time.Location, timeout time.Duration) *Client {
-	return &Client{rj: rj, begin: rj.Begin, portal: portal, loc: loc, timeout: timeout}
+	return &Client{rj: rj, begin: rj.Begin, portal: portal, loc: loc, timeout: timeout, holding: make(chan struct{}, 1)}
 }
 
 // Dial opens a pool whose search_path is the tenant schema alone, so the client's unqualified table names resolve

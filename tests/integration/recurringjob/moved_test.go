@@ -378,8 +378,8 @@ func TestStaffMovingAVisitOntoATakenTimeIsLogged(t *testing.T) {
 	w := newWorld(t)
 	b := w.book(t, "09:30")
 	newDay := w.after(t, 2)
-	w.move(t, w.day, newDay)
 	require.Equal(t, http.StatusCreated, w.tryBook(t, newDay, "10:00"))
+	w.move(t, w.day, newDay)
 	log := warnings(t)
 	w.follow(t)
 	assert.Equal(t, newDay, w.upcoming(t)[0].Date, "the move is shown all the same")
@@ -467,4 +467,21 @@ func TestASeriesThatEndsCancelsItsLaterMovedVisits(t *testing.T) {
 		assert.Equal(t, 2, w.count(t, `SELECT count(*) FROM jobs`))
 		assert.Equal(t, 1, w.count(t, visitsOn, moved, "canceled"), "the new series places its own visit")
 	})
+}
+
+// Staff move a visit and another customer books its new time before the ticker has followed the move.
+func TestBookingFollowsStaffMovesFirst(t *testing.T) {
+	w := newWorld(t)
+	w.book(t, "09:30") // 45 minutes
+	job, day := w.visits(t)[0].JobID, w.after(t, 2)
+	w.move(t, w.day, day)
+	w.staff(t, [3]string{job, day + "T09:30:00", day + "T10:15:00"}) // the portal's own job, so left to its bookings
+
+	assert.Equal(t, http.StatusConflict, w.tryBook(t, day, "10:00"))
+	assert.Equal(t, http.StatusCreated, w.tryBook(t, w.day, "09:30"), "the old time is free")
+	var mails int
+	require.NoError(t, w.app.Pool.QueryRow(t.Context(), `SELECT count(*) FROM email_outbox WHERE subject = 'Your visit has been moved'`).Scan(&mails))
+	w.follow(t)
+	assert.Len(t, w.app.Mailer.Sent, 1, "the ticker does not tell the customer twice")
+	assert.Equal(t, 1, mails)
 }

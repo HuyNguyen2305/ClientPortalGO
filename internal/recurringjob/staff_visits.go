@@ -22,6 +22,42 @@ func (c *Client) WithAPI(base, schema, key string) *Client {
 	return c
 }
 
+// HoldSchedule takes the lock under which RecurringJob_Go checks and saves staff visits, so none can be added until
+// release is called. RecurringJob takes it only for a business with one visit at a time. Without an API it does nothing.
+func (c *Client) HoldSchedule(ctx context.Context) (release func(), err error) {
+	if c.api == "" {
+		return func() {}, nil
+	}
+	wait, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	select {
+	case c.holding <- struct{}{}:
+	case <-wait.Done():
+		return nil, fmt.Errorf("hold schedule: %w", wait.Err())
+	}
+	var tx pgx.Tx
+	release = func() {
+		if tx != nil {
+			// The request may be over by now, and the lock must still go.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
+			defer cancel()
+			_ = tx.Rollback(ctx) // on failure pgx closes the connection, which frees the lock too
+		}
+		<-c.holding
+	}
+	if tx, err = c.begin(wait); err != nil {
+		release()
+		return nil, fmt.Errorf("hold schedule: %w", err)
+	}
+	// The key is RecurringJob_Go's LockVisits. The idle limit frees staff if this portal vanishes without closing.
+	if _, err = tx.Exec(wait, `SELECT set_config('idle_in_transaction_session_timeout', '30s', true),
+		pg_advisory_xact_lock(hashtextextended(current_schema() || ':visits', 0))`); err != nil {
+		release()
+		return nil, fmt.Errorf("hold schedule: %w", err)
+	}
+	return release, nil
+}
+
 // StaffVisits returns the times that jobs the portal did not make hold on the days from..to (calendar dates). It asks
 // RecurringJob over HTTP, not SQL, so the repeat rules live in one place. Without an API it returns none.
 func (c *Client) StaffVisits(ctx context.Context, from, to time.Time) ([]model.Interval, error) {
