@@ -37,11 +37,13 @@ type Client struct {
 	timeout time.Duration
 	// api and schema reach RecurringJob_Go over HTTP; an empty api leaves StaffVisits off.
 	api, schema, apiKey string
+	// holding lets one HoldSchedule at a time have a connection, so waiting bookings cannot use up the pool.
+	holding chan struct{}
 }
 
 // New returns a client over the RecurringJob pool (from Dial) and the portal database; each call gets timeout.
 func New(rj *pgxpool.Pool, portal db.DBTX, loc *time.Location, timeout time.Duration) *Client {
-	return &Client{rj: rj, begin: rj.Begin, portal: portal, loc: loc, timeout: timeout}
+	return &Client{rj: rj, begin: rj.Begin, portal: portal, loc: loc, timeout: timeout, holding: make(chan struct{}, 1)}
 }
 
 // Dial opens a pool whose search_path is the tenant schema alone, so the client's unqualified table names resolve
@@ -268,7 +270,8 @@ func (c *Client) updateSeries(ctx context.Context, seriesID int64, update string
 
 // SeriesEnded stops the series' job from repeating past the day the series ended, or past its last live booking when
 // the portal already placed jobs further out (ending a series keeps those). The rule cannot end before the first visit,
-// so a series that ends earlier has that visit cancelled. A series that never reached RecurringJob is ignored.
+// so a series that ends earlier has that visit cancelled. A later visit that staff already moved is stored apart from the
+// rule, so it is cancelled too. A series that never reached RecurringJob is ignored.
 func (c *Client) SeriesEnded(ctx context.Context, seriesID int64) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -282,11 +285,12 @@ func (c *Client) SeriesEnded(ctx context.Context, seriesID int64) error {
 		FROM booking_series s WHERE s.id = $1`, seriesID).Scan(&end); err != nil {
 		return fmt.Errorf("recurringjob end series %d: %w", seriesID, err)
 	}
+	last := end.In(c.loc).Format(time.DateOnly)
 	var first string
 	var early bool // the series ended before its first visit
 	err = c.rj.QueryRow(ctx, `UPDATE jobs SET updated_at = now(),
 		recurrence = (recurrence - 'endsAfterCount') || jsonb_build_object('endsType', 'on_date', 'endsOnDate', to_char(greatest($2::date, date), 'YYYY-MM-DD'))
-		WHERE id = $1 AND recurrence IS NOT NULL RETURNING date::text, date > $2::date`, job, end.In(c.loc).Format(time.DateOnly)).Scan(&first, &early)
+		WHERE id = $1 AND recurrence IS NOT NULL RETURNING date::text, date > $2::date`, job, last).Scan(&first, &early)
 	if errors.Is(err, pgx.ErrNoRows) { // staff removed the job or its rule: nothing repeats
 		return nil
 	}
@@ -294,7 +298,30 @@ func (c *Client) SeriesEnded(ctx context.Context, seriesID int64) error {
 		return fmt.Errorf("recurringjob end series %d: %w", seriesID, err)
 	}
 	if early {
-		return c.cancelVisit(ctx, job, first, true)
+		if err := c.cancelVisit(ctx, job, first, true); err != nil {
+			return err
+		}
+	}
+	// Each move is followed from the day the rule gave the visit, because only that day tells whether it is past the end.
+	rows, err := c.rj.Query(ctx, `WITH RECURSIVE moves(day) AS (
+			SELECT rescheduled_to FROM job_occurrences
+			WHERE job_id = $1 AND status = 'rescheduled' AND rescheduled_from IS NULL AND occurrence_date > $2::date
+			UNION ALL
+			SELECT o.rescheduled_to FROM moves JOIN job_occurrences o
+				ON o.job_id = $1 AND o.occurrence_date = moves.day AND o.status = 'rescheduled')
+		SELECT o.occurrence_date::text FROM moves JOIN job_occurrences o ON o.job_id = $1 AND o.occurrence_date = moves.day
+		WHERE o.status IN ('unconfirmed', 'confirmed')`, job, last)
+	if err != nil {
+		return fmt.Errorf("recurringjob end series %d: moved visits: %w", seriesID, err)
+	}
+	days, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("recurringjob end series %d: moved visits: %w", seriesID, err)
+	}
+	for _, day := range days {
+		if err := c.cancelVisit(ctx, job, day, true); err != nil {
+			return err
+		}
 	}
 	return nil
 }

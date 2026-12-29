@@ -261,7 +261,9 @@ func (s *BillingDocumentService) Update(ctx context.Context, customerID int64, p
 		doc.Location = model.Location{ID: in.LocationID}
 		doc.Title, doc.DocumentDate, doc.Items = in.Title, in.DocumentDate, in.Items
 		subtotal := model.SumItems(in.Items)
-		doc.TaxCents = s.tax.On(subtotal)
+		if subtotal != doc.TotalCents-doc.TaxCents { // the same price keeps its tax: the customer may have accepted it
+			doc.TaxCents = s.tax.On(subtotal)
+		}
 		doc.TotalCents = subtotal + doc.TaxCents
 		return tx.Update(ctx, doc)
 	})

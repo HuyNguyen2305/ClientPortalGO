@@ -68,6 +68,20 @@ func (s *BookingService) staffBusy(ctx context.Context, from, to time.Time) []mo
 	return busy
 }
 
+// holdSchedule keeps staff from taking a time while it is being booked. When RecurringJob cannot be held the booking
+// goes on, like in staffBusy, and held is false.
+func (s *BookingService) holdSchedule(ctx context.Context) (release func(), held bool) {
+	if s.staff == nil {
+		return func() {}, false
+	}
+	release, err := s.staff.HoldSchedule(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "staff schedule not held, a staff job could take the same time", "err", err)
+		return func() {}, false
+	}
+	return release, true
+}
+
 // overlapsAny reports whether a visit from start to end overlaps one of busy; touching is fine.
 func overlapsAny(busy []model.Interval, start, end time.Time) bool {
 	return slices.ContainsFunc(busy, func(iv model.Interval) bool { return iv.Start.Before(end) && start.Before(iv.End) })
@@ -142,6 +156,15 @@ func (s *BookingService) Book(ctx context.Context, customerID int64, in model.Bo
 		return model.Booking{}, err
 	}
 
+	// Held until mirror has given RecurringJob the booking: from then on RecurringJob refuses the time to staff itself.
+	release, held := s.holdSchedule(ctx)
+	defer release()
+	if held {
+		// A visit staff just moved holds its new time only once the portal knows; waiting for the ticker leaves it open.
+		if err := s.FollowMoves(ctx); err != nil {
+			slog.WarnContext(ctx, "staff moves unknown, a moved visit could have this time", "err", err)
+		}
+	}
 	if overlapsAny(s.staffBusy(ctx, day, day), start, start.Add(time.Duration(svc.DurationMinutes)*time.Minute)) {
 		return model.Booking{}, fmt.Errorf("book: %w: that time slot is no longer available", model.ErrConflict)
 	}

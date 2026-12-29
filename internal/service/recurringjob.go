@@ -43,6 +43,8 @@ type RecurringJobSync interface {
 type StaffSchedule interface {
 	// StaffVisits returns the times held on the days from..to (calendar dates), leaving out the portal's own jobs.
 	StaffVisits(ctx context.Context, from, to time.Time) ([]model.Interval, error)
+	// HoldSchedule keeps staff from adding or moving visits until release is called.
+	HoldSchedule(ctx context.Context) (release func(), err error)
 }
 
 // VisitLister reads a customer's jobs back from RecurringJob_Go.
