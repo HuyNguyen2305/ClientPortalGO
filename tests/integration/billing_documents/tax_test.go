@@ -53,10 +53,23 @@ func TestSalesTax(t *testing.T) {
 	inv := post(path+"/convert", c, nil, http.StatusCreated)
 	assert.Equal(t, []int64{9000, 743, 9743}, money(inv))
 
+	edit := func(title string, cents int64) dto.DocumentResponse {
+		t.Helper()
+		body := doc(cents)
+		body["title"] = title
+		rec := a.Do(t, http.MethodPut, fmt.Sprintf("/api/v1/invoices/%d", inv.ID), c, body)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		return testapp.Decode[dto.DocumentResponse](t, rec)
+	}
+	assert.Equal(t, []int64{9000, 743, 9743}, money(edit("Fixed typo", 9000)), "the accepted price keeps its tax")
+	assert.Equal(t, []int64{10000, 1650, 11650}, money(edit("More work", 10000)), "a new price is taxed at the current rate")
+	inv = post("/api/v1/invoices", c, doc(9000), http.StatusCreated)
+	require.Equal(t, []int64{9000, 1485, 10485}, money(inv))
+
 	path = fmt.Sprintf("/api/v1/invoices/%d", inv.ID)
 	post(path+"/send", c, nil, http.StatusOK)
 	assert.Equal(t, model.StatusPartiallyPaid, model.Status(post(path+"/payments", c, map[string]any{"amount_cents": 9000}, http.StatusCreated).Status))
-	paid := post(path+"/payments", c, map[string]any{"amount_cents": 743}, http.StatusCreated)
+	paid := post(path+"/payments", c, map[string]any{"amount_cents": 1485}, http.StatusCreated)
 	assert.Equal(t, model.StatusPaid, model.Status(paid.Status), "the tax is part of what is due")
 }
 
